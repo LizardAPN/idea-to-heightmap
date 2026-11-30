@@ -7,9 +7,11 @@ on:
       - "src/heightmap_ml/**"
       - "src/heightmap_data/**"
       - "tests/test_image*"
+      - "tests/test_collect_run_report.py"
       - "configs/image/**"
       - "notebooks/**"
       - "scripts/*image*"
+      - "scripts/collect_run_report.py"
       - "pyproject.toml"
       - ".github/workflows/image-pipeline.yml"
   workflow_dispatch:
@@ -40,6 +42,7 @@ jobs:
         run: |
           python scripts/test_data_pipeline.py
           python scripts/test_image_pipeline.py
+          python -m unittest discover -s tests -p 'test_collect_run_report.py' -v
       - name: Run the seven sequential smoke notebooks in actual Jupyter kernels
         run: python scripts/validate_image_notebooks.py --execute
       - name: Preserve executed notebooks and reports

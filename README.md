@@ -53,6 +53,7 @@
 
 ## Документация
 
+- [LOCAL_RUN_GUIDE.md](docs/LOCAL_RUN_GUIDE.md) — что запустить после получения PR, критерии успешного smoke и как собрать один архив для проверки результата.
 - [IMAGE_WORKFLOW.md](docs/IMAGE_WORKFLOW.md) — запуск, параметры каждого этапа, данные, повторные эксперименты и экспорт.
 - [PROJECT_ARCHITECTURE.md](docs/PROJECT_ARCHITECTURE.md) — связи пакетов, контракты этапов и актуальность состояния.
 - [IMAGE_ARCHITECTURES.md](docs/IMAGE_ARCHITECTURES.md) — архитектуры сетей, лоссы, инициализация, VAE, DDIM, EMA и ограничения.

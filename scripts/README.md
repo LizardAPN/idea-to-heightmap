@@ -5,6 +5,7 @@
 | Скрипт | Назначение |
 |---|---|
 | `image_pipeline.py` | RGB API: status, data, audit, train, evaluate, generate; пути относительно project root |
+| `collect_run_report.py` | Собирает ограниченный ZIP отчётов текущего корпуса, версий среды и сводки notebooks; без данных, весов, исходных картинок и отправки в сеть |
 | `test_image_pipeline.py` | Новые data/geometry/models/resume/inference tests; skips дают exit 2 без явного data-only флага |
 | `smoke_image_pipeline.py` | Реальное маленькое CPU-обучение и экспорт четырёх RGB-моделей; требует PyTorch |
 | `validate_image_notebooks.py` | Находит семь этапов по registry/metadata; проверяет схему/синтаксис. `--execute` запускает smoke в Jupyter из реальных папок ноутбуков, выключая установку/downloads в копиях |
@@ -21,6 +22,8 @@
 | `execute_data_notebook.py` | Ограниченный последовательный runner обычных Python-ячеек без Jupyter kernel |
 
 Каждый CLI имеет `--help`. Последовательный RGB маршрут: [IMAGE_WORKFLOW.md](../docs/IMAGE_WORKFLOW.md). Команды отдельного coarse/anchor baseline: [TRAINING.md](../docs/TRAINING.md). Низкоуровневый `image_pipeline.py train --config ...` выполняет один standalone experiment; для автоматической регистрации набора и выбора следующего этапа используется notebook 04 / `train_suite`.
+
+Первый локальный запуск и отправляемый отчёт описаны в [LOCAL_RUN_GUIDE.md](../docs/LOCAL_RUN_GUIDE.md). После запуска `python scripts/collect_run_report.py` выведет путь к ZIP в `outputs/run_reports/`; сборщик работает и после частичного сбоя, но не объявляет запуск успешным.
 
 ```bash
 python scripts/check_environment.py --mode all
