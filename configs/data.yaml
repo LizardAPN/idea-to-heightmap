@@ -1,0 +1,45 @@
+# First real-data pilot, not a representative training corpus.
+schema_version: 1
+dataset_id: copdem30_pilot
+product: Copernicus GLO-30 Public COG, AWS release 2021
+source_crs: EPSG:4326
+vertical_datum: EGM2008
+height_units: metre
+resolution_m: 30.0
+patch_size: 128
+stride: 128
+min_valid_fraction: 1.0
+min_land_fraction: 0.10
+max_land_fraction: 1.0
+min_relief_m: 10.0
+land_threshold_m: 1.0
+max_download_mb: 32
+paths:
+  raw: data/raw/copdem30_pilot
+  processed: data/processed/copdem30_pilot
+  reports: reports/data_pilot
+sources:
+  - id: lofoten_68_13
+    region: lofoten
+    split: train
+    crs: EPSG:32633
+    filename: Copernicus_DSM_COG_10_N68_00_E013_00_DEM.tif
+    url: https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N68_00_E013_00_DEM/Copernicus_DSM_COG_10_N68_00_E013_00_DEM.tif
+    expected_bytes: 3446596
+    sha256: 54507ea44df7602c1de8fc86ef45f0fd5722dacd27014fc5016b76849e954908
+  - id: faroe_62_m7
+    region: faroe
+    split: val
+    crs: EPSG:32629
+    filename: Copernicus_DSM_COG_10_N62_00_W007_00_DEM.tif
+    url: https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N62_00_W007_00_DEM/Copernicus_DSM_COG_10_N62_00_W007_00_DEM.tif
+    expected_bytes: 3003533
+    sha256: bcdfaa6f6259ce4ecf2f069841f2f0919b5ee97559b3b6db3047ae076fb02b3b
+  - id: skye_57_m7
+    region: skye_hebrides
+    split: test
+    crs: EPSG:32629
+    filename: Copernicus_DSM_COG_10_N57_00_W007_00_DEM.tif
+    url: https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N57_00_W007_00_DEM/Copernicus_DSM_COG_10_N57_00_W007_00_DEM.tif
+    expected_bytes: 10184295
+    sha256: 4466605da43668147d88624d0362c10fc08e0951f6c9ce1752fdd911ec8f0257

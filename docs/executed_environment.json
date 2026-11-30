@@ -1,0 +1,11 @@
+{
+  "python": "3.13.5",
+  "gdal": "3.10.3",
+  "geospatial_backend": "gdal",
+  "platform": "linux",
+  "numpy": "2.2.4",
+  "scipy": "1.15.3",
+  "matplotlib": "3.10.1+dfsg1",
+  "yaml": "6.0.2",
+  "nbformat": "5.9.1"
+}
