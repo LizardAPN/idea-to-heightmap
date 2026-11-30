@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "workflow": "image_terrain",
+  "steps": [
+    {
+      "id": "environment",
+      "order": 0,
+      "path": "00_environment.ipynb",
+      "title": "Окружение и план эксперимента",
+      "requires": [],
+      "inputs": "Python kernel и параметры проекта",
+      "outputs": "Проверка среды и runs/image_plan.json"
+    },
+    {
+      "id": "prepare_dem",
+      "order": 1,
+      "path": "01_prepare_dem.ipynb",
+      "title": "Подготовка исходных DEM",
+      "requires": ["environment"],
+      "inputs": "План; локальные GeoTIFF для dem/mixed",
+      "outputs": "Проверенные DEM-патчи либо явный пропуск для procedural"
+    },
+    {
+      "id": "build_dataset",
+      "order": 2,
+      "path": "02_build_dataset.ipynb",
+      "title": "Парный RGB / heightmap датасет",
+      "requires": ["environment", "prepare_dem"],
+      "inputs": "План, процедурные геометрии и/или подготовленные DEM",
+      "outputs": "RGB, heightmap, разметка, train/val/test и dataset fingerprint"
+    },
+    {
+      "id": "geometry_diagnostics",
+      "order": 3,
+      "path": "03_geometry_diagnostics.ipynb",
+      "title": "Проверка геометрии и данных",
+      "requires": ["build_dataset"],
+      "inputs": "Проверенный парный датасет",
+      "outputs": "Отчёт о проекции, видимости и частичной карте высот"
+    },
+    {
+      "id": "train_models",
+      "order": 4,
+      "path": "04_train_models.ipynb",
+      "title": "Обучение и эксперименты",
+      "requires": ["build_dataset"],
+      "inputs": "Корпус, профиль, семьи моделей и гиперпараметры",
+      "outputs": "Checkpoints, кривые и активный набор экспериментов"
+    },
+    {
+      "id": "evaluate_models",
+      "order": 5,
+      "path": "05_evaluate_models.ipynb",
+      "title": "Оценка и выбор модели",
+      "requires": ["train_models"],
+      "inputs": "Активный набор checkpoints и отложенные данные",
+      "outputs": "Сравнение, диагностика стиля и проверенный выбор checkpoint"
+    },
+    {
+      "id": "generate_terrain",
+      "order": 6,
+      "path": "06_generate_terrain.ipynb",
+      "title": "Генерация и экспорт Terrain",
+      "requires": ["evaluate_models"],
+      "inputs": "Выбранный checkpoint, RGB-референс, seeds и размер участка",
+      "outputs": "NPY, Unity RAW, preview и метаданные генерации"
+    }
+  ],
+  "additional_tracks": [
+    {
+      "id": "height_conditioned",
+      "title": "Отдельный baseline: крупная форма и опорные высоты",
+      "paths": ["baselines/01_train_height_conditioned.ipynb", "baselines/02_evaluate_height_conditioned.ipynb"]
+    },
+    {
+      "id": "copernicus_archive",
+      "title": "Архив предыдущего Copernicus EDA",
+      "paths": ["archive/01_copernicus_eda.ipynb"]
+    }
+  ]
+}

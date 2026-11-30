@@ -1,0 +1,64 @@
+schema_version: 1
+family: unet
+profile: smoke
+seed: 42
+output_dir: runs/image_smoke/unet_seed42
+data:
+  root: data/processed/image_smoke_procedural_v1_numpy
+  image_size: 64
+  height_size: 32
+  augment: false
+encoder:
+  name: tiny
+  token_dim: 32
+  token_grid: 4
+  freeze: false
+  pretrained: true
+  allow_download: false
+  local_repo: null
+  repo: facebookresearch/dinov2:7764ea0f912e53c92e82eb78a2a1631e92725fc8
+model:
+  base_channels: 8
+  channel_mults:
+  - 1
+  - 2
+  num_res_blocks: 1
+  attention_heads: 2
+  attention_levels:
+  - 1
+  dropout: 0.0
+  hidden_size: 32
+  depth: 2
+  num_heads: 2
+  patch_size: 2
+  mlp_ratio: 2.0
+vae:
+  latent_channels: 2
+  base_channels: 8
+  epochs: 1
+  kl_weight: 1.0e-05
+  gradient_weight: 0.05
+diffusion:
+  timesteps: 32
+  schedule: cosine
+  cond_dropout: 0.1
+  min_snr_gamma: 5.0
+  sampling_steps: 4
+  guidance_scale: 1.0
+training:
+  device: auto
+  epochs: 1
+  batch_size: 2
+  grad_accumulation: 1
+  num_workers: 0
+  learning_rate: 0.001
+  weight_decay: 0.01
+  warmup_epochs: 0
+  ema_decay: 0.99
+  amp: true
+  max_grad_norm: 1.0
+  gradient_weight: 0.05
+  style_consistency_weight: 0.0
+  early_stopping_patience: 4
+  limit_train_batches: 2
+  limit_val_batches: 1

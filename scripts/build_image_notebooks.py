@@ -1,0 +1,761 @@
+"""Author the sequential image-to-terrain notebooks from one portable registry.
+
+Regeneration preserves locations discovered by metadata.heightmap.step_id.
+The builder never runs notebook cells, installs dependencies or trains models.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+from pathlib import Path
+import sys
+
+import nbformat as nbf
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+from heightmap_image.notebook_registry import notebook_path, ordered_steps
+
+
+def md(source):
+    return nbf.v4.new_markdown_cell(source.strip())
+
+
+def code(source, tags=()):
+    return nbf.v4.new_code_cell(source.strip(), metadata={"tags": list(tags)})
+
+
+COMMON_BOOTSTRAP = r'''from pathlib import Path
+import sys, json
+
+ROOT = next((p for p in (Path.cwd().resolve(), *Path.cwd().resolve().parents)
+             if (p / "pyproject.toml").is_file() and (p / "src/heightmap_image").is_dir()), None)
+if ROOT is None:
+    raise RuntimeError("Открой kernel внутри репозитория idea-to-heightmap или одной из его подпапок.")
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+from heightmap_image.notebook_registry import navigation, notebook_path
+try:
+    from IPython.display import Markdown, display
+except ImportError:
+    print(navigation(ROOT, STEP_ID))
+else:
+    display(Markdown(navigation(ROOT, STEP_ID)))
+print("Корень проекта:", ROOT)'''
+
+
+def bootstrap(step_id):
+    return code(f'STEP_ID = "{step_id}"\n' + COMMON_BOOTSTRAP)
+
+
+def authored_cells():
+    return {
+        'environment': [
+            md(r'''# 00 · Окружение и единый план исследования
+
+**Вход:** Python 3.12+ из виртуального окружения проекта. **Результат:** проверенная среда и `runs/image_plan.json` с общими параметрами всех следующих этапов.
+
+Настройки корпуса задаются только здесь. Последующие ноутбуки читают сохранённый план: **01 → 02 → 03 → 04 → 05 → 06**. Первый запуск оставь в `smoke`: он создаёт 144 пары и проверяет соединение компонентов. Для качества моделей после этого нужен `pilot/full` и полноценное обучение.'''),
+            bootstrap("environment"),
+            md(r'''## 1. Общие параметры
+
+`procedural` не требует скачанных DEM; шаг 01 будет явно пропущен. Для `mixed` или `dem` положи GeoTIFF в `data/raw/kartverket/{train,val,test}/{region}/` до шага 01. `BACKEND="unity"` использует уже установленный Unity 6; NumPy-рендер доступен без Editor.
+
+При изменении рецепта подготовленного корпуса меняй `DATASET_TAG`. Параметры моделей и обучения находятся в 04; оценка в 05; свой референс в 06.'''),
+            code(r'''PROFILE = "smoke"                 # smoke, pilot, full
+SOURCE_MODE = "procedural"         # procedural, mixed, dem
+BACKEND = "numpy"                  # numpy или unity
+DATASET_TAG = "v1"
+SEED = 42
+EXTENT_M = 1024.0
+TERRAIN_COUNT = {"smoke": 12, "pilot": 150, "full": 2000}[PROFILE]
+VIEWS = 4 if PROFILE == "smoke" else 8
+STYLES = ("natural", "toon", "clay")
+DEM_CONFIG = ROOT / "configs/kartverket.yaml"
+DEM_PROCESSED_DIR = ROOT / "data/processed/kartverket_dtm4"
+MAX_DEM_TERRAINS = {"smoke": 6, "pilot": 150, "full": 2000}[PROFILE]
+UNITY_EDITOR = None                # путь к уже установленному Editor при необходимости
+WINDOWS_WORK_DIR = None            # WSL: например Path('/mnt/c/heightmap-work')
+UNITY_TREES = False
+
+INSTALL_DEPENDENCIES = True
+INSTALL_GEO_DEPENDENCIES = SOURCE_MODE in {"mixed", "dem"}
+TORCH_CHANNEL = "auto"             # auto, cpu, cu128
+FORCE_TORCH_REINSTALL = False       # намеренная замена уже установленного Torch''', tags=['parameters']),
+            md(r'''## 2. Установка и проверка среды
+
+Установка явно включена параметром выше и выполняется в **текущий kernel**. Для NVIDIA автоматически выбирается официальный канал CUDA 12.8 с поддержкой Blackwell; существующий Torch сохраняется, пока не включена переустановка. Источник: [PyTorch / Blackwell](https://pytorch.org/blog/pytorch-2-7/).
+
+Драйвер, Unity Editor и MoGe этим кодом не устанавливаются. Если Python защищён системой, выбери venv/conda kernel; системная защита не отключается. После замены уже импортированной библиотеки перезапусти kernel.'''),
+            code(r'''import importlib.util, shutil, subprocess
+if sys.version_info < (3, 12):
+    raise RuntimeError("Проекту нужен Python 3.12 или новее")
+if TORCH_CHANNEL not in {"auto", "cpu", "cu128"}:
+    raise ValueError("Неизвестный канал PyTorch")
+channel = TORCH_CHANNEL
+if channel == "auto":
+    gpu_probe = shutil.which("nvidia-smi")
+    if gpu_probe is None and Path("/usr/lib/wsl/lib/nvidia-smi").exists():
+        gpu_probe = "/usr/lib/wsl/lib/nvidia-smi"
+    has_nvidia = False
+    if gpu_probe:
+        probe = subprocess.run([gpu_probe, "-L"], capture_output=True, text=True, timeout=20)
+        has_nvidia = probe.returncode == 0 and "GPU" in probe.stdout
+    channel = "cu128" if has_nvidia else "cpu"
+print("Канал при установке Torch:", channel)
+if INSTALL_DEPENDENCIES:
+    if FORCE_TORCH_REINSTALL or importlib.util.find_spec("torch") is None:
+        command = [sys.executable, "-m", "pip", "install", "torch>=2.7,<3",
+                   "--index-url", f"https://download.pytorch.org/whl/{channel}"]
+        if FORCE_TORCH_REINSTALL:
+            command += ["--upgrade", "--force-reinstall"]
+        subprocess.run(command, check=True, cwd=ROOT)
+    extras = ".[image,geo,notebook]" if INSTALL_GEO_DEPENDENCIES else ".[image,notebook]"
+    subprocess.run([sys.executable, "-m", "pip", "install", "-e", extras], check=True, cwd=ROOT)
+    importlib.invalidate_caches()
+else:
+    print("Установка отключена; используются имеющиеся зависимости.")''', tags=['environment_install']),
+            code(r'''from heightmap_image.workflow import environment_report, save_plan, workflow_status
+report = environment_report()
+print(json.dumps(report, ensure_ascii=False, indent=2))
+if report["packages"]["torch"]:
+    import torch
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    sample = torch.ones(16, 16, device=device)
+    assert torch.isfinite(sample @ sample).all()
+    print("Tensor check:", device, "OK")
+else:
+    print("Torch отсутствует: подготовка и геометрия доступны, обучение пока недоступно.")
+plan = save_plan(ROOT, {
+    "profile": PROFILE, "source_mode": SOURCE_MODE, "backend": BACKEND,
+    "dataset_tag": DATASET_TAG, "seed": SEED, "extent_m": EXTENT_M,
+    "terrain_count": TERRAIN_COUNT, "views": VIEWS, "styles": list(STYLES),
+    "dem_config": str(DEM_CONFIG), "dem_processed_dir": str(DEM_PROCESSED_DIR),
+    "max_dem_terrains": MAX_DEM_TERRAINS,
+    "unity_editor": str(UNITY_EDITOR) if UNITY_EDITOR is not None else None,
+    "windows_work_dir": str(WINDOWS_WORK_DIR) if WINDOWS_WORK_DIR is not None else None,
+    "unity_trees": UNITY_TREES,
+})
+print("План:", json.dumps(plan, ensure_ascii=False, indent=2))
+print("Статус:", workflow_status(ROOT))
+print("Следующий этап:", notebook_path(ROOT, "prepare_dem"))'''),
+        ],
+        'prepare_dem': [
+            md(r'''# 01 · Исходные DEM и подготовка патчей
+
+**Вход:** план из 00; для `mixed/dem` — локальные DTM GeoTIFF. **Результат:** проверенные метрические патчи для шага 02. При `procedural` этот этап явно пропускается, и последовательность продолжается.
+
+Нормализация считается по train, регионы разных split разделены географически. Высоты и datum читаются из конфигурации источника; перепроекция не исправляет неизвестную вертикальную систему.'''),
+            bootstrap("prepare_dem"),
+            code(r'''from heightmap_image.workflow import load_plan
+plan = load_plan(ROOT)
+USE_DEM = plan["source_mode"] in {"mixed", "dem"}
+print({"source_mode": plan["source_mode"], "dem_required": USE_DEM,
+       "prepared_target": plan["dem_processed_dir"]})'''),
+            md(r'''## 1. Проверить источники
+
+Для DEM используй структуру `data/raw/kartverket/{train,val,test}/{region}/*.tif`. Соседние тайлы одного региона объединяются до нарезки. Один и тот же регион не должен оказаться в разных splits. Точный datum и атрибуция задаются в файле `DEM_CONFIG`, выбранном в 00.'''),
+            code(r'''import importlib.util
+inspection = None
+CONFIG = None
+if USE_DEM:
+    import yaml
+    from heightmap_data.local import inspect_local_sources, validate_local_config
+    CONFIG_PATH = Path(plan["dem_config"])
+    CONFIG = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    PROCESSED = Path(plan["dem_processed_dir"]).resolve()
+    try:
+        CONFIG["paths"]["processed"] = PROCESSED.relative_to(ROOT).as_posix()
+    except ValueError as error:
+        raise ValueError("DEM_PROCESSED_DIR должен быть отдельным каталогом внутри репозитория") from error
+    validate_local_config(CONFIG)
+    RAW = (ROOT / CONFIG["paths"]["raw"]).resolve()
+    files = sorted({p for suffix in ("*.tif", "*.tiff", "*.TIF", "*.TIFF")
+                    for p in RAW.glob(f"*/*/**/{suffix}")}) if RAW.exists() else []
+    if not files:
+        raise FileNotFoundError(f"Не найдены DTM GeoTIFF в {RAW}. Добавь источники или выбери procedural в 00.")
+    if importlib.util.find_spec("rasterio") is None and importlib.util.find_spec("osgeo") is None:
+        raise RuntimeError("Для GeoTIFF нужен Rasterio/GDAL. Включи INSTALL_GEO_DEPENDENCIES в 00.")
+    inspection = inspect_local_sources(CONFIG, ROOT)
+    print(f"GeoTIFF: {len(files)}, проверенных источников: {len(inspection)}")
+    print(json.dumps(inspection, ensure_ascii=False, indent=2, default=str)[:12000])
+else:
+    print("DEM не требуются: выбран procedural. Перейди к шагу 02.")'''),
+            md(r'''## 2. Подготовить данные и проверить состав
+
+При выборе `mixed/dem` Run All выполняет подготовку автоматически. Совместимый готовый корпус переиспользуется после проверки. Несовместимая папка не перезаписывается; выбери новый `DEM_PROCESSED_DIR` в 00.
+
+Полностью невалидные и неполные окна не заполняются выдуманными высотами. DTM не даёт достоверной глубины озера или моря.'''),
+            code(r'''records = []
+if USE_DEM:
+    from heightmap_data.local import prepare_local_dataset
+    summary = prepare_local_dataset(CONFIG, ROOT, force=False)
+    print(json.dumps(summary, ensure_ascii=False, indent=2, default=str)[:12000])
+    records = [json.loads(line) for line in (PROCESSED / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    normalization = json.loads((PROCESSED / "normalization.json").read_text(encoding="utf-8"))
+    print("Патчи по split:", {split: sum(r["split"] == split for r in records) for split in ("train", "val", "test")})
+    print("Train-нормализация:", normalization)
+else:
+    print("Подготовка DEM пропущена по плану; исходные файлы не требуются.")'''),
+            code(r'''if records:
+    import numpy as np
+    import matplotlib.pyplot as plt
+    selected = [next(r for r in records if r["split"] == split) for split in ("train", "val", "test")]
+    arrays = []
+    for row in selected:
+        with np.load(PROCESSED / row["path"], allow_pickle=False) as patch:
+            arrays.append(np.where(patch["valid_mask"][0], patch["height_m"][0], np.nan))
+    low, high = min(float(np.nanmin(a)) for a in arrays), max(float(np.nanmax(a)) for a in arrays)
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4), constrained_layout=True)
+    for ax, row, array in zip(axes, selected, arrays):
+        artist = ax.imshow(array, cmap="terrain", vmin=low, vmax=high)
+        ax.set_title(f"{row['split']} · {row['region']}"); ax.set_axis_off()
+    fig.colorbar(artist, ax=list(axes), label="Высота, м", shrink=.8)
+    plt.show()
+print("Следующий этап:", notebook_path(ROOT, "build_dataset"))'''),
+        ],
+        'build_dataset': [
+            md(r'''# 02 · Парный корпус RGB и карт высот
+
+**Вход:** единый план из 00 и, при `mixed/dem`, результат 01. **Результат:** RGB, карты высот, камеры, depth/masks, аудит и `runs/image_workflow.json` для следующих этапов.
+
+Все ракурсы и стили одного острова остаются в одном split. Train-нормализация использует уникальные геометрии. Перспективный NumPy-рендер подходит для smoke; Unity — отдельный явно выбранный backend.'''),
+            bootstrap("build_dataset"),
+            code(r'''from heightmap_image.workflow import load_plan, save_workflow
+from heightmap_image.config import experiment_config
+from heightmap_image.synthetic import generate_dataset
+from heightmap_image.data import audit_dataset, dataset_fingerprint
+from heightmap_image.plots import set_plot_style, plot_dataset, plot_styles
+import matplotlib.pyplot as plt
+set_plot_style()
+plan = load_plan(ROOT)
+PROFILE, SOURCE_MODE, RENDER_BACKEND = plan["profile"], plan["source_mode"], plan["backend"]
+SEED, EXTENT_M, DATASET_TAG = plan["seed"], plan["extent_m"], plan["dataset_tag"]
+VIEWS, STYLES, MAX_DEM_TERRAINS = plan["views"], plan["styles"], plan["max_dem_terrains"]
+UNITY_EDITOR, WINDOWS_WORK_DIR, UNITY_TREES = plan["unity_editor"], plan["windows_work_dir"], plan["unity_trees"]
+preset = experiment_config("unet", PROFILE)
+height_size, image_size = preset["data"]["height_size"], preset["data"]["image_size"]
+name = f"image_{PROFILE}_{SOURCE_MODE}_{DATASET_TAG}"
+source_dir = ROOT / "data/processed" / f"{name}_numpy"
+dataset_dir = ROOT / "data/processed" / f"{name}_{RENDER_BACKEND}"
+processed_dir = Path(plan["dem_processed_dir"]) if SOURCE_MODE in {"mixed", "dem"} else None
+if processed_dir is not None and not (processed_dir / "manifest.jsonl").is_file():
+    raise FileNotFoundError("Не подготовлены DEM. Выполни шаг 01 или выбери procedural в 00.")
+procedural_count = 0 if SOURCE_MODE == "dem" else plan["terrain_count"]
+print({"profile": PROFILE, "backend": RENDER_BACKEND, "height_size": height_size,
+       "final_rgb_size": image_size, "procedural_terrains": procedural_count,
+       "views": VIEWS, "styles": STYLES, "extent_m": EXTENT_M})'''),
+            md(r'''## 1. Создать или проверить готовый корпус
+
+Unity сначала получает маленькие CPU-превью, затем заново рендерит финальное разрешение. Ошибка Editor завершается явно. DEM-патчи сохраняют географические splits; их метрическое масштабирование и вертикальное смещение записываются в metadata.'''),
+            code(r'''data_report = generate_dataset(
+    source_dir, terrain_count=procedural_count, height_size=height_size,
+    image_size=64 if RENDER_BACKEND == "unity" else image_size,
+    views=VIEWS, styles=STYLES, seed=SEED, extent_m=EXTENT_M,
+    processed_dir=processed_dir, max_dem_terrains=MAX_DEM_TERRAINS if processed_dir else None,
+)
+if RENDER_BACKEND == "unity":
+    from heightmap_image.unity import render_dataset
+    data_report = render_dataset(source_dir, dataset_dir, editor_path=UNITY_EDITOR,
+                                 windows_work_dir=WINDOWS_WORK_DIR, trees=UNITY_TREES,
+                                 image_size=image_size, timeout=24 * 3600)
+print(json.dumps(data_report, ensure_ascii=False, indent=2))'''),
+            md(r'''## 2. Проверить фактические пары
+
+Белая маска обозначает видимую землю. Вода и кроны не считаются измеренным дном/землёй. Ближняя сторона карты находится снизу.'''),
+            code(r'''audit = audit_dataset(dataset_dir)
+print(json.dumps(audit, ensure_ascii=False, indent=2))
+plot_dataset(dataset_dir, count=4)
+plt.show()'''),
+            md(r'''## 3. Проверить смену оформления при одной геометрии
+
+Пары стилей используются для diagnostics и style-consistency loss. Сам корпус остаётся независимым от выбранной архитектуры модели.'''),
+            code(r'''plot_styles(dataset_dir)
+plt.show()
+metadata = json.loads((dataset_dir / "dataset.json").read_text(encoding="utf-8"))
+normalization = json.loads((dataset_dir / "normalization.json").read_text(encoding="utf-8"))
+print("Состав:", metadata.get("counts", audit))
+print("Нормализация по уникальным train-геометриям:", normalization)'''),
+            code(r'''workflow = save_workflow(ROOT, {
+    "profile": PROFILE, "backend": RENDER_BACKEND, "source_mode": SOURCE_MODE,
+    "dataset_dir": str(dataset_dir), "dataset_fingerprint": dataset_fingerprint(dataset_dir),
+    "extent_m": EXTENT_M, "dataset_tag": DATASET_TAG,
+    "plan_fingerprint": plan["plan_fingerprint"],
+})
+print("Корпус проверен:", dataset_dir)
+print("Следующий этап:", notebook_path(ROOT, "geometry_diagnostics"))'''),
+        ],
+        'geometry_diagnostics': [
+            md(r'''# 03 · Проверка геометрии до обучения
+
+**Вход:** проверенный корпус из 02. **Результат:** отчёт обратной проекции и частичная наблюдаемая heightmap. Основная проверка работает без PyTorch; MoGe включается отдельно.
+
+Используем пример из validation и известную камеру из разметки. Это проверяет согласованность данных, а не точность нейросетевого восстановления произвольного рисунка. После проверки переходи к обучению в 04.'''),
+            bootstrap("geometry_diagnostics"),
+            code(r'''RUN_MOGE = False
+ALLOW_DOWNLOAD = False
+MOGE_CHECKPOINT = "Ruicheng/moge-2-vitl-normal"  # либо локальный model.pt
+MOGE_REVISION = None
+MOGE_DEVICE = "auto"
+MOGE_NUM_TOKENS = 1200
+METRIC_SCALE = 1.0
+SAMPLE_INDEX = 0
+
+from heightmap_image.workflow import load_workflow
+workflow = load_workflow(ROOT)
+DATASET_DIR = Path(workflow["dataset_dir"])
+PROFILE = workflow["profile"]
+print({"profile": PROFILE, "dataset": str(DATASET_DIR), "run_moge": RUN_MOGE})''', tags=['parameters']),
+            md(r'''## 2. Проверить исходный пример
+
+Берём пример из validation-разбиения. Маски и камера являются разметкой, а не входом основной image-only модели. Растительность и непрозрачная вода исключаются из наблюдаемой поверхности земли.'''),
+            code(r'''import numpy as np
+import matplotlib.pyplot as plt
+from PIL import Image
+from heightmap_image.data import audit_dataset, load_records, load_numpy_sample, load_normalization
+from heightmap_image.geometry import unproject_depth, project_points, partial_heightmap
+
+plt.rcParams.update({"figure.dpi": 110, "font.size": 10, "axes.titlesize": 11})
+audit = audit_dataset(DATASET_DIR)
+rows = load_records(DATASET_DIR, split="val")
+if not 0 <= SAMPLE_INDEX < len(rows):
+    raise IndexError(f"SAMPLE_INDEX должен быть в диапазоне [0, {len(rows)-1}].")
+row = rows[SAMPLE_INDEX]
+sample = load_numpy_sample(DATASET_DIR, row)
+normalization = load_normalization(DATASET_DIR)
+camera = row["camera"]
+height_m = sample["height_m"][0]
+observed_ground = sample["image_ground_mask"].astype(bool)
+ground_depth = sample["terrain_depth"].astype(np.float64)
+observed_ground &= np.isfinite(ground_depth) & (ground_depth > 0)
+if not observed_ground.any():
+    raise ValueError("У выбранного кадра нет видимой земной поверхности; выберите другой SAMPLE_INDEX.")
+print({"sample_id": row["sample_id"], "renderer": row["renderer"],
+       "terrain_id": row["terrain_id"], "visible_ground_pixels": int(observed_ground.sum())})
+import hashlib
+diagnostic_id = hashlib.sha256(json.dumps({
+    "sample_id": row["sample_id"], "run_moge": RUN_MOGE,
+    "moge_checkpoint": str(MOGE_CHECKPOINT), "moge_revision": MOGE_REVISION,
+    "metric_scale": METRIC_SCALE, "num_tokens": MOGE_NUM_TOKENS,
+}, sort_keys=True).encode()).hexdigest()[:12]
+REPORT_DIR = ROOT / "reports/image_geometry" / PROFILE / workflow["dataset_fingerprint"][:12] / row["sample_id"] / diagnostic_id
+REPORT_DIR.mkdir(parents=True, exist_ok=True)'''),
+            md(r'''## 3. Проверить переход «пиксель → мировая точка → пиксель»
+
+Depth здесь — положительная координата **Z в системе камеры**, а не длина луча. Мир: X вправо, Y вверх, Z к дальней стороне карты. Строка 0 heightmap — дальняя сторона.
+
+Обратная проекция должна вернуть исходный пиксель с точностью округления. Это проверка математики и согласованности сохранённых камер; она не измеряет качество нейросети.'''),
+            code(r'''world_points = unproject_depth(ground_depth, camera)
+reprojected_uv, reprojected_depth = project_points(world_points, camera)
+v, u = np.indices(ground_depth.shape)
+pixels = np.stack([u, v], axis=-1)
+pixel_error = np.linalg.norm(reprojected_uv[observed_ground] - pixels[observed_ground], axis=-1)
+depth_error = np.abs(reprojected_depth[observed_ground] - ground_depth[observed_ground])
+max_pixel_error = float(pixel_error.max())
+max_depth_error = float(depth_error.max())
+assert max_pixel_error < 1e-6, f"Нарушена проекция: {max_pixel_error} px"
+assert max_depth_error < 1e-6, f"Нарушены единицы depth: {max_depth_error} m"
+
+partial_height_m, partial_valid = partial_heightmap(
+    ground_depth, camera, float(row["extent_m"]), height_m.shape,
+    pixel_valid=observed_ground,
+)
+coverage = float(partial_valid.mean())
+print({"projection_roundtrip_max_px": max_pixel_error,
+       "optical_depth_roundtrip_max_m": max_depth_error,
+       "observed_heightmap_fraction": coverage})'''),
+            code(r'''fig, axes = plt.subplots(1, 4, figsize=(17, 4), constrained_layout=True)
+axes[0].imshow(sample["rgb"])
+axes[0].set_title("Входное RGB")
+lo, hi = float(height_m.min()), float(height_m.max())
+im_height = axes[1].imshow(height_m, cmap="terrain", vmin=lo, vmax=hi)
+axes[1].set_title("Полный таргет, м")
+fig.colorbar(im_height, ax=axes[1], shrink=.75, label="Высота, м")
+im_depth = axes[2].imshow(np.where(observed_ground, ground_depth, np.nan), cmap="viridis")
+axes[2].set_title("Наблюдаемый ground depth")
+fig.colorbar(im_depth, ax=axes[2], shrink=.75, label="Optical Z, м")
+im_partial = axes[3].imshow(partial_height_m, cmap="terrain", vmin=lo, vmax=hi)
+axes[3].set_title(f"Частичная карта: {coverage:.1%} узлов")
+fig.colorbar(im_partial, ax=axes[3], shrink=.75, label="Высота, м")
+for ax in axes:
+    ax.set_xticks([]); ax.set_yticks([])
+fig.savefig(REPORT_DIR / "known_camera_geometry.png", dpi=150, bbox_inches="tight")
+plt.show()'''),
+            md(r'''Пустые ячейки частичной карты остаются неизвестными. Их нельзя интерпретировать как нулевую высоту или считать наблюдаемыми anchors. Полная карта справа от RGB доступна здесь только потому, что изображение создано из известной геометрии.'''),
+            md(r'''## 4. Необязательный MoGe-2
+
+При включении этого режима входом MoGe является RGB. Положение камеры, её угол обзора и ground mask берутся из разметки **только для анализа с известной камерой**. Ошибки оценки depth сохраняются: истинная heightmap не используется для калибровки масштаба или исправления предсказаний.
+
+`METRIC_SCALE` — явный множитель предсказанной глубины. Значение 1 означает доверие собственной оценке масштаба MoGe; оно не гарантирует правильные метры для стилизованного изображения.'''),
+            code(r'''moge_report = {"enabled": RUN_MOGE, "executed": False}
+moge_prediction = None
+if RUN_MOGE:
+    from heightmap_image.moge import predict_moge, build_geometry_condition
+
+    k = np.asarray(camera["K"], dtype=np.float64)
+    known_fov_x = float(np.degrees(2 * np.arctan(camera["width"] / (2 * k[0, 0]))))
+    checkpoint_arg = Path(MOGE_CHECKPOINT).expanduser()
+    if not checkpoint_arg.is_absolute() and checkpoint_arg.suffix in {".pt", ".pth"}:
+        checkpoint_arg = ROOT / checkpoint_arg
+    else:
+        checkpoint_arg = MOGE_CHECKPOINT
+    moge_prediction = predict_moge(
+        DATASET_DIR / row["rgb_path"], ROOT / "data/interim/moge",
+        checkpoint=checkpoint_arg, revision=MOGE_REVISION,
+        allow_download=ALLOW_DOWNLOAD, device=MOGE_DEVICE,
+        fov_x=known_fov_x, num_tokens=MOGE_NUM_TOKENS, max_image_side=768,
+    )
+    mh, mw = moge_prediction["mask"].shape
+    semantic_mask = np.asarray(Image.fromarray(observed_ground.astype(np.uint8) * 255).resize(
+        (mw, mh), Image.Resampling.NEAREST)) > 0
+    condition = build_geometry_condition(
+        moge_prediction, camera_to_world=np.asarray(camera["camera_to_world"]),
+        extent_m=float(row["extent_m"]), height_size=height_m.shape[0],
+        normalization=normalization, pixel_ground_mask=semantic_mask,
+        metric_scale=METRIC_SCALE,
+    )
+    estimated_valid = condition[1] > 0
+    estimated_partial_m = np.where(
+        estimated_valid, condition[0] * normalization["std_m"] + normalization["mean_m"], np.nan,
+    )
+    moge_report = {
+        "enabled": True, "executed": True, "mode": "known_camera_fov_and_ground_mask_ablation",
+        "observed_heightmap_fraction": float(estimated_valid.mean()),
+        "metric_scale": METRIC_SCALE,
+        "cache_path": moge_prediction["cache_path"],
+        "provenance": moge_prediction["metadata"],
+    }
+    np.savez_compressed(REPORT_DIR / "moge_known_camera_condition.npz",
+                        geometry=condition, partial_height_m=estimated_partial_m,
+                        valid_mask=estimated_valid)
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4), constrained_layout=True)
+    axes[0].imshow(sample["rgb"]); axes[0].set_title("Входное RGB")
+    depth_im = axes[1].imshow(moge_prediction["depth"] * METRIC_SCALE, cmap="viridis")
+    axes[1].set_title("MoGe depth × metric_scale")
+    fig.colorbar(depth_im, ax=axes[1], label="Предсказанные метры", shrink=.75)
+    partial_im = axes[2].imshow(estimated_partial_m, cmap="terrain")
+    axes[2].set_title("MoGe: карта с известной камерой")
+    fig.colorbar(partial_im, ax=axes[2], label="Предсказанная высота, м", shrink=.75)
+    for ax in axes:
+        ax.set_xticks([]); ax.set_yticks([])
+    fig.savefig(REPORT_DIR / "moge_known_camera.png", dpi=150, bbox_inches="tight")
+    plt.show()
+    print({"mode": moge_report["mode"], "coverage": moge_report["observed_heightmap_fraction"]})
+else:
+    print("MoGe отключён: пакет и веса не загружались. Выполнена только проверка сохранённой геометрии.")'''),
+            md(r'''## 5. Сохранить фактический результат
+
+Этот отчёт не оценивает image-only генератор и не меняет его checkpoint. Сравнение моделей выполняется на этапе 05 после обучения в 04. Для автоматической гибридной модели потребуются условия, доступные и при обучении, и при использовании: оценённая ориентация камеры, масштаб и семантическая маска. Использование ground-truth разметки в этой диагностике явно отмечено.'''),
+            code(r'''report = {
+    "schema_version": 1,
+    "mode": "known_camera_ground_depth_diagnostic",
+    "dataset_fingerprint": audit["fingerprint"],
+    "sample_id": row["sample_id"], "renderer": row["renderer"],
+    "projection_roundtrip_max_px": max_pixel_error,
+    "optical_depth_roundtrip_max_m": max_depth_error,
+    "observed_heightmap_fraction": coverage,
+    "moge": moge_report,
+}
+report_path = REPORT_DIR / "geometry_report.json"
+report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+print("Сохранён отчёт:", report_path)
+print("Проверка геометрии:", "пройдена")
+print("MoGe:", "выполнен с известной камерой/маской" if moge_report["executed"] else "не запускался")
+print("Следующий этап:", notebook_path(ROOT, "train_models"))'''),
+        ],
+        'train_models': [
+            md(r'''# 04 · Обучение моделей по изображению
+
+**Вход:** проверенный корпус из 02; рекомендуемая проверка геометрии в 03. **Результат:** конфигурации, история и best/last checkpoints выбранного `RUN_NAME`.
+
+Последовательно обучаются regression U-Net, pixel DDPM, latent U-Net и latent DiT. LDM/DiT автоматически проходят этап TerrainVAE. Smoke проверяет соединение компонентов и не предназначен для качественных островов.'''),
+            bootstrap("train_models"),
+            code(r'''FAMILIES = ("unet", "ddpm", "ldm", "dit")
+SEEDS = (42,)                  # для повторяемости исследования позже (42, 43, 44)
+DEVICE = "auto"
+ALLOW_MODEL_DOWNLOAD = True   # pilot/full: явное разрешение скачать pinned DINOv2 и веса
+RUN_NAME = "baseline"
+STYLE_CONSISTENCY_WEIGHT = 0.0
+RUN_STYLE_ABLATION = False    # отдельный DDPM с weight=0.05; больше вычислений
+CONFIG_OVERRIDES = {}         # общие изменения, например {"training": {"epochs": 30, "learning_rate": 1e-4}}
+FAMILY_OVERRIDES = {}         # например {"dit": {"model": {"depth": 8}}}'''),
+            md(r'''## 1. Проверка kernel и корпуса
+
+Веса DINOv2 не заменяются случайным энкодером при ошибке сети. Если модель не скачивается, можно явно использовать smoke для проверки цепочки, либо добавить локальный кеш DINO. Официальный исходный код энкодера закреплён на commit; полные веса сохраняются в checkpoint.'''),
+            code(r'''import importlib.util
+if importlib.util.find_spec("torch") is None:
+    raise RuntimeError("В этом kernel нет PyTorch. Сначала выполни 00_environment.ipynb")
+import torch
+from heightmap_image.workflow import load_workflow, environment_report, train_suite, save_workflow
+from heightmap_image.plots import set_plot_style, plot_history
+import matplotlib.pyplot as plt
+set_plot_style()
+workflow = load_workflow(ROOT)
+print(json.dumps(environment_report(), ensure_ascii=False, indent=2))
+print("Профиль:", workflow["profile"], "Корпус:", workflow["dataset_dir"])
+if workflow["profile"] == "smoke":
+    torch.set_num_threads(min(4, torch.get_num_threads()))'''),
+            md(r'''## 2. Обучение
+
+RGB и физический размер участка — входы модели. Истинные heightmap, visibility, depth и камера используются как целевые данные/диагностика, а не подаются в RGB-only condition.
+
+Включены AdamW, warmup/cosine, AMP на CUDA, EMA обучаемых параметров, накопление градиентов, остановка по validation, best/last checkpoints и продолжение с границы эпохи. Все параметры фиксируются в config.yaml каждого запуска.
+
+Гиперпараметры меняются через CONFIG_OVERRIDES и FAMILY_OVERRIDES; неизвестные названия отклоняются. При изменении семантики уже начатого эксперимента выбирай новый RUN_NAME. Приоритет: профиль → верхние параметры DEVICE/STYLE_CONSISTENCY_WEIGHT → общие overrides → overrides семейства. Размер целевой heightmap должен совпадать с корпусом из 02.'''),
+            code(r'''results = train_suite(
+    ROOT, families=FAMILIES, seeds=SEEDS, device=DEVICE,
+    allow_model_download=ALLOW_MODEL_DOWNLOAD, run_name=RUN_NAME,
+    style_consistency_weight=STYLE_CONSISTENCY_WEIGHT,
+    config_overrides=CONFIG_OVERRIDES, family_overrides=FAMILY_OVERRIDES,
+)
+print(json.dumps(results, ensure_ascii=False, indent=2))'''),
+            md(r'''## 3. Кривые оптимизации
+
+Loss разных семейств нельзя ранжировать между собой: regression, epsilon prediction и VAE решают разные промежуточные задачи. В 05 сравниваются общие ошибки сгенерированных высот в метрах.'''),
+            code(r'''plot_history([row["output_dir"] for row in results.values()])
+plt.show()'''),
+            md(r'''## 4. Дополнительный эксперимент: устойчивость к стилю
+
+При RUN_STYLE_ABLATION=True отдельно обучается DDPM с одинаковыми noisy terrain, timestep и dropout-mask для двух стилей одной геометрии. Это добавляет реальные вычисления, а не меняет только название эксперимента. Дальше 05 по умолчанию добавит этот набор к выбранному RUN_NAME, если он существует; набор также доступен по checkpoint_sets[f"{RUN_NAME}_style_consistency"].'''),
+            code(r'''if RUN_STYLE_ABLATION:
+    import copy
+    style_overrides = copy.deepcopy(CONFIG_OVERRIDES)
+    style_family_overrides = copy.deepcopy(FAMILY_OVERRIDES)
+    style_overrides.setdefault("training", {})["style_consistency_weight"] = 0.05
+    style_family_overrides.setdefault("ddpm", {}).setdefault("training", {})["style_consistency_weight"] = 0.05
+    style_results = train_suite(ROOT, families=("ddpm",), seeds=SEEDS, device=DEVICE,
+        allow_model_download=ALLOW_MODEL_DOWNLOAD, run_name=f"{RUN_NAME}_style_consistency", activate_run=False,
+        style_consistency_weight=0.05, config_overrides=style_overrides,
+        family_overrides=style_family_overrides)
+    print(json.dumps(style_results, ensure_ascii=False, indent=2))
+else:
+    print("Дополнительное обучение style consistency выключено.")
+current = load_workflow(ROOT)
+save_workflow(ROOT, {"active_run_name": RUN_NAME, "checkpoints": current["checkpoint_sets"][RUN_NAME]})
+print("Следующий этап:", notebook_path(ROOT, "evaluate_models"))'''),
+        ],
+        'evaluate_models': [
+            md(r'''# 05 · Сравнение и выбор модели
+
+**Вход:** завершённые checkpoints из 04. **Результат:** общие метрики, diagnostics и проверенный выбор модели для отдельного этапа генерации 06.
+
+По умолчанию берётся активный `RUN_NAME` из обучения. Все модели сравниваются на одинаковых validation-изображениях и seed; выбранный checkpoint затем оценивается на test. Выбор сохраняется вместе с fingerprint корпуса, SHA checkpoint и параметрами sampling.'''),
+            bootstrap("evaluate_models"),
+            code(r'''RUN_SET = None                    # None: активный RUN_NAME из 04; строка: явный выбор
+INCLUDE_STYLE_ABLATION = True
+DEVICE = "auto"
+EVALUATION_SEEDS = (101,)
+MAX_EVAL_SAMPLES = None            # 6 для smoke, до 64 для pilot/full
+SAMPLING_STEPS = None              # из профиля; общий бюджет для diffusion
+GUIDANCE_SCALE = None              # из профиля
+RUN_FINAL_TEST = True
+RUN_STYLE_DOMAIN = True
+DOMAIN_SPLIT = "val"               # test только для окончательного анализа''', tags=['parameters']),
+            code(r'''from heightmap_image.workflow import load_workflow, get_checkpoints, save_selection
+from heightmap_image.evaluation import evaluate_experiment, compare_experiments
+from heightmap_image.data import sha256_file
+from heightmap_image.plots import set_plot_style, plot_predictions, plot_leaderboard
+import matplotlib.pyplot as plt
+import hashlib
+set_plot_style()
+workflow = load_workflow(ROOT)
+resolved_run_set = RUN_SET or workflow.get("active_run_name")
+checkpoints = get_checkpoints(ROOT, run_set=RUN_SET, include_style_ablation=INCLUDE_STYLE_ABLATION)
+max_samples = (6 if workflow["profile"] == "smoke" else 64) if MAX_EVAL_SAMPLES is None else MAX_EVAL_SAMPLES
+evaluation_id = hashlib.sha256(json.dumps({
+    "data_fingerprint": workflow["dataset_fingerprint"], "seeds": EVALUATION_SEEDS,
+    "max_samples": max_samples, "steps": SAMPLING_STEPS, "guidance": GUIDANCE_SCALE,
+    "checkpoint_hashes": {name: sha256_file(path) for name, path in checkpoints.items()},
+}, sort_keys=True).encode()).hexdigest()[:12]
+print("Набор:", resolved_run_set, "Модели:", list(checkpoints))'''),
+            md(r'''## 2. Единая validation-оценка
+
+Ограниченная выборка берёт разные Terrain прежде, чем дополнительные стили одного Terrain. При нескольких seed метрики усредняются; лучший случайный результат не выбирается.'''),
+            code(r'''validation_reports = []
+for name, checkpoint in checkpoints.items():
+    report = evaluate_experiment(checkpoint, workflow["dataset_dir"], split="val", device=DEVICE,
+        max_samples=max_samples, seeds=EVALUATION_SEEDS, diagnostics=True, save_predictions=3,
+        sampling_steps=SAMPLING_STEPS, guidance_scale=GUIDANCE_SCALE,
+        output_dir=Path(checkpoint).parent.parent / "evaluation" / evaluation_id / "val")
+    validation_reports.append(report)
+    print(name, report["metrics"])
+comparison_dir = ROOT / "reports/image_workflow" / workflow["profile"] / workflow["dataset_fingerprint"][:12] / resolved_run_set / evaluation_id
+leaderboard = compare_experiments(validation_reports, comparison_dir)
+plot_leaderboard(leaderboard)
+plt.show()
+print(json.dumps(leaderboard, ensure_ascii=False, indent=2))'''),
+            md(r'''## 3. Смотрим реальные предсказания и реакцию на изображение
+
+Для image-swap сохраняется один и тот же генеративный шум. Для style-swap сохраняются геометрия и камера. Малое изменение при image-swap может означать игнорирование входа; большое изменение при style-swap — нежелательную зависимость от оформления. Эти числа не являются самостоятельной оценкой качества.'''),
+            code(r'''for report in validation_reports:
+    print(report["family"], report["conditioning"])
+    plot_predictions(report, max_rows=2)
+    plt.show()'''),
+            md(r'''## 4. Выбор по validation, единственная итоговая test-оценка
+
+Критерий выбора — macro RMSE карты высот на validation. Это конкретный воспроизводимый критерий, который не заменяет визуальную проверку композиции. После просмотра test не используй его для бесконечного подбора параметров.'''),
+            code(r'''selected_checkpoint = leaderboard[0]["checkpoint"]
+print("Выбран по validation:", selected_checkpoint)
+if RUN_FINAL_TEST:
+    test_report = evaluate_experiment(selected_checkpoint, workflow["dataset_dir"], split="test", device=DEVICE,
+        max_samples=max_samples, seeds=EVALUATION_SEEDS, diagnostics=False, save_predictions=3,
+        sampling_steps=SAMPLING_STEPS, guidance_scale=GUIDANCE_SCALE,
+        output_dir=Path(selected_checkpoint).parent.parent / "evaluation" / evaluation_id / "test")
+    print(json.dumps(test_report["metrics"], ensure_ascii=False, indent=2))
+    plot_predictions(test_report, max_rows=2)
+    plt.show()'''),
+            md(r'''## 5. Дополнительный эксперимент: перенос внешнего вида
+
+Проверяем постеризацию, тёплую палитру, чёрно-белое изображение и экранную дымку. В каждой паре сохраняются пиксельная геометрия, размер острова и генеративный шум. Эти преобразования не доказывают перенос на произвольный AI-рисунок: для него нужен отдельный корпус референсов и оценка результатов.
+
+По умолчанию используется validation. При сравнении моделей и выборе настроек не превращай test в рабочую выборку.'''),
+            code(r'''if RUN_STYLE_DOMAIN:
+    from heightmap_image.domain_eval import STYLE_TRANSFORMS, evaluate_style_domain
+    from IPython.display import display, Image as DisplayImage
+    for style in STYLE_TRANSFORMS:
+        domain_report = evaluate_style_domain(selected_checkpoint, workflow["dataset_dir"],
+            split=DOMAIN_SPLIT, style=style, max_samples=min(max_samples, 8),
+            seed=EVALUATION_SEEDS[0], device=DEVICE,
+            sampling_steps=SAMPLING_STEPS, guidance_scale=GUIDANCE_SCALE,
+            output_dir=Path(selected_checkpoint).parent.parent / "evaluation" / evaluation_id / f"domain_{DOMAIN_SPLIT}_{style}")
+        print(style, {"baseline_rmse_m": domain_report["baseline_metrics"]["rmse_m"],
+                      "altered_rmse_m": domain_report["altered_metrics"]["rmse_m"],
+                      "prediction_change_mae_m": domain_report["prediction_change_mae_m"]})
+        if domain_report["previews"]:
+            preview = Path(domain_report["output_dir"]) / domain_report["previews"][0]["figure_path"]
+            display(DisplayImage(filename=str(preview)))
+else:
+    print("Проверка controlled style shift выключена.")'''),
+            md(r'''## 6. Передать выбранную модель в генерацию
+
+Сохраняются только ссылки на реальные checkpoints и их SHA256. Этап 06 проверяет соответствие текущему корпусу и выбранному эксперименту. Если после этого поменять corpus или активный RUN_NAME, выбор потребуется выполнить заново.'''),
+            code(r'''selected_report = next(report for report in validation_reports
+                       if Path(report["checkpoint"]).resolve() == Path(selected_checkpoint).resolve())
+selection = save_selection(ROOT, selected_checkpoint, run_set=resolved_run_set,
+    evaluation_id=evaluation_id, metric="rmse_m", split="val",
+    sampling={"sampling_steps": selected_report["request"]["sampling_steps"],
+              "guidance_scale": selected_report["request"]["guidance_scale"]})
+print("Сохранён выбор:", json.dumps(selection, ensure_ascii=False, indent=2))
+print("Следующий этап:", notebook_path(ROOT, "generate_terrain"))'''),
+        ],
+        'generate_terrain': [
+            md(r'''# 06 · Свой референс и экспорт Terrain
+
+**Вход:** выбранная на этапе 05 модель и своё изображение. **Результат:** варианты высот в метрах, превью, 16-bit RAW и параметры Unity.
+
+Этот этап загружает сохранённый выбор и не запускает обучение или сравнение моделей заново. Для произвольного референса нет известной heightmap; reconstruction accuracy ему не приписывается.'''),
+            bootstrap("generate_terrain"),
+            code(r'''REFERENCE_IMAGE = None            # Path('data/references/island.png'); None: демонстрационный test RGB
+GENERATION_SEEDS = (42, 43, 44)
+EXPORT_TAG = "reference_v1"
+DEVICE = "auto"
+EXTENT_M = None                     # None: размер корпуса; другой масштаб требует отдельной оценки
+SAMPLING_STEPS = None               # None: настройки выбранной оценки 05
+GUIDANCE_SCALE = None               # None: настройки выбранной оценки 05
+UNITY_RESOLUTION = None             # None: ближайший допустимый размер 2^n+1''', tags=['parameters']),
+            code(r'''from heightmap_image.workflow import load_workflow, load_selection
+from heightmap_image.data import load_records, sha256_file
+import hashlib
+import numpy as np
+import matplotlib.pyplot as plt
+from PIL import Image
+
+workflow = load_workflow(ROOT)
+selection = load_selection(ROOT)
+selected_checkpoint = selection["checkpoint"]
+run_set = selection["run_set"]
+sampling = selection.get("sampling") or {}
+steps = sampling.get("sampling_steps") if SAMPLING_STEPS is None else SAMPLING_STEPS
+guidance = sampling.get("guidance_scale") if GUIDANCE_SCALE is None else GUIDANCE_SCALE
+extent = float(workflow["extent_m"] if EXTENT_M is None else EXTENT_M)
+if not EXPORT_TAG or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in EXPORT_TAG):
+    raise ValueError("EXPORT_TAG: латинские буквы, цифры, _ и -")
+if REFERENCE_IMAGE is None:
+    demonstration = load_records(workflow["dataset_dir"], split="test")[0]
+    reference = Path(workflow["dataset_dir"]) / demonstration["rgb_path"]
+    print("Демонстрационный референс:", reference)
+else:
+    reference = Path(REFERENCE_IMAGE).expanduser()
+    reference = reference.resolve() if reference.is_absolute() else (ROOT / reference).resolve()
+if not reference.is_file():
+    raise FileNotFoundError(reference)
+generation_id = hashlib.sha256(json.dumps({
+    "checkpoint_sha256": sha256_file(selected_checkpoint), "image_sha256": sha256_file(reference),
+    "extent_m": extent, "seeds": GENERATION_SEEDS, "sampling_steps": steps,
+    "guidance_scale": guidance, "unity_resolution": UNITY_RESOLUTION,
+}, sort_keys=True).encode()).hexdigest()[:12]
+export_dir = ROOT / "outputs/image_terrain" / workflow["profile"] / workflow["dataset_fingerprint"][:12] / run_set / EXPORT_TAG / generation_id
+print("Checkpoint:", selected_checkpoint)
+print({"extent_m": extent, "sampling_steps": steps, "guidance_scale": guidance, "output": str(export_dir)})'''),
+            md(r'''## 1. Сгенерировать варианты
+
+Новый референс, checkpoint или параметры образуют отдельный каталог с содержательным идентификатором. Повтор того же запроса проверяет и переиспользует готовые файлы. Для U-Net разные seeds дадут одинаковую карту: регрессия детерминирована.'''),
+            code(r'''from heightmap_image.inference import generate_from_image
+receipt = generate_from_image(selected_checkpoint, reference, export_dir,
+    extent_m=extent, seeds=GENERATION_SEEDS, device=DEVICE,
+    sampling_steps=steps, guidance_scale=guidance, unity_resolution=UNITY_RESOLUTION)
+print(json.dumps(receipt, ensure_ascii=False, indent=2))'''),
+            md(r'''## 2. Посмотреть результаты в одной шкале высот'''),
+            code(r'''heights = [np.load(export_dir / variant["height_path"], allow_pickle=False) for variant in receipt["variants"]]
+low, high = min(float(h.min()) for h in heights), max(float(h.max()) for h in heights)
+fig, axes = plt.subplots(1, len(heights) + 1, figsize=(4 * (len(heights) + 1), 4), constrained_layout=True)
+with Image.open(export_dir / "reference.png") as image:
+    axes[0].imshow(image)
+axes[0].set_title("Референс")
+for axis, variant, height in zip(axes[1:], receipt["variants"], heights):
+    artist = axis.imshow(height, cmap="terrain", vmin=low, vmax=max(high, low + 1e-5))
+    axis.set_title(f"seed {variant['seed']}")
+for axis in axes:
+    axis.set_axis_off()
+fig.colorbar(artist, ax=list(axes[1:]), shrink=.75, label="Высота, м")
+plt.show()
+print("Экспорт:", export_dir)'''),
+            md(r'''## 3. Импорт в Unity
+
+В папке каждого seed находятся `height_m.npy`, `heightmap.raw`, `unity.json` и `preview.png`. В Unity RAW импортируется с Depth=16 bit, Byte Order=Windows, без дополнительного Flip Vertically. Размер X/Z, высота Y и положение Terrain по Y берутся из `unity.json`.
+
+Высотная карта не содержит навесов, пещер, леса, воды или игровых объектов. Для следующего эксперимента с тем же корпусом вернись в 04 и задай новый RUN_NAME; для другого корпуса начни с плана 00.'''),
+        ],
+    }
+
+
+def build_notebooks(root=ROOT):
+    root = Path(root).resolve()
+    specifications = authored_cells()
+    steps = ordered_steps(root)
+    if set(specifications) != {step["id"] for step in steps}:
+        raise ValueError("Authored notebooks and workflow registry disagree")
+    paths = []
+    # Resolve every location before writing: duplicate IDs must fail before any mutation.
+    targets = {step["id"]: notebook_path(root, step["id"], must_exist=False) for step in steps}
+    for step in steps:
+        step_id = step["id"]
+        cells = specifications[step_id]
+        for index, cell in enumerate(cells):
+            cell.id = hashlib.sha256(f"{step_id}:{index}:{cell.cell_type}:{cell.source}".encode()).hexdigest()[:16]
+        notebook = nbf.v4.new_notebook(cells=cells)
+        notebook.metadata.update(
+            kernelspec={"display_name": "Python 3", "language": "python", "name": "python3"},
+            language_info={"name": "python", "version": "3.12"},
+            heightmap={"step_id": step_id, "workflow": "image_terrain", "schema_version": 1},
+        )
+        nbf.validate(notebook)
+        path = targets[step_id]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        nbf.write(notebook, path)
+        paths.append(path)
+        print(path.relative_to(root))
+    return paths
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    args = parser.parse_args()
+    build_notebooks(args.root)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -22,7 +22,7 @@
 ```bash
 /usr/bin/python3 scripts/data_pipeline.py all --config configs/data.yaml
 /usr/bin/python3 scripts/test_data_pipeline.py
-/usr/bin/python3 scripts/execute_data_notebook.py notebooks/01_data_exploration.ipynb --html reports/data_pilot/notebook_preview.html
+/usr/bin/python3 scripts/execute_data_notebook.py notebooks/archive/01_copernicus_eda.ipynb --html reports/data_pilot/notebook_preview.html
 ```
 
 `/usr/bin/python3` — путь проверенного интерпретатора в этой среде; на другой машине следует использовать Python своего окружения.

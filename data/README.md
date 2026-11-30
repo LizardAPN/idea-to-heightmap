@@ -1,5 +1,23 @@
 # Данные idea-to-heightmap
 
+## Парные изображения и Terrain
+
+Notebook 02 создаёт корпус `processed/image_<profile>_<source>_<tag>_<backend>/` по плану из 00.
+В нём находятся `manifest.jsonl`, `dataset.json`, `normalization.json`, численные
+геометрии, RGB и auxiliary depth/masks. Procedural-режим не требует скачанных
+данных. Все ракурсы/стили одного Terrain остаются в одном split; нормализация
+использует только уникальные train-геометрии.
+
+Режим `mixed` или `dem` принимает уже подготовленный `processed/kartverket_dtm4`,
+описанный ниже. Географические splits сохраняются; изменение физического
+масштаба и вертикальной системы записывается в metadata. Backend `unity`
+перерендеривает исходные геометрии настоящим Unity Editor в отдельном проекте.
+
+Свои PNG/JPG можно держать в `references/` или передать по произвольному пути в
+notebook 06; они не являются размеченным train dataset. Исходные изображения,
+генерации, численные карты и weights в Git не добавляются. Полный контракт:
+[IMAGE_WORKFLOW.md](../docs/IMAGE_WORKFLOW.md), [UNITY_DATASET.md](../docs/UNITY_DATASET.md).
+
 ## Основной локальный набор: Kartverket DTM
 
 ```text
@@ -27,7 +45,7 @@ python scripts/prepare_local_data.py --config configs/kartverket.yaml
 
 ## Условия для генерации
 
-`conditions/*.npz` создаются через `heightmap_ml.conditioning.save_condition`. Высоты задаются в метрах; маска отличает неизвестное от известного нуля. Это отдельные пользовательские входы, не сырые DEM. Пример находится в notebook 04.
+`conditions/*.npz` создаются через `heightmap_ml.conditioning.save_condition`. Высоты задаются в метрах; маска отличает неизвестное от известного нуля. Это отдельные пользовательские входы coarse/anchor baseline, не сырые DEM. Пример находится в `notebooks/baselines/02_evaluate_height_conditioned.ipynb`.
 
 ## Предыдущий пилот Copernicus
 

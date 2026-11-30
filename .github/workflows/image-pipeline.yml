@@ -1,0 +1,54 @@
+name: Image terrain CPU checks
+
+on:
+  pull_request:
+    paths:
+      - "src/heightmap_image/**"
+      - "src/heightmap_ml/**"
+      - "src/heightmap_data/**"
+      - "tests/test_image*"
+      - "configs/image/**"
+      - "notebooks/**"
+      - "scripts/*image*"
+      - "pyproject.toml"
+      - ".github/workflows/image-pipeline.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      MPLBACKEND: Agg
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install declared CPU environment
+        run: |
+          python -m pip install "torch>=2.7,<3" --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e ".[image,geo,notebook]"
+      - name: Check data and numerical model contracts
+        run: |
+          python scripts/test_data_pipeline.py
+          python scripts/test_image_pipeline.py
+      - name: Run the seven sequential smoke notebooks in actual Jupyter kernels
+        run: python scripts/validate_image_notebooks.py --execute
+      - name: Preserve executed notebooks and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-terrain-cpu-validation
+          path: |
+            reports/image_notebooks/kernel/
+            reports/image_workflow/
+            reports/image_geometry/
+          if-no-files-found: ignore

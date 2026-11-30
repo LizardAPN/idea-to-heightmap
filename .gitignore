@@ -81,3 +81,15 @@ uv.lock
 *.pt
 *.pth
 *.safetensors
+
+# Generated perspective-image corpora, references and notebook verification.
+/data/references/
+/reports/image_workflow/
+/reports/image_notebooks/
+/reports/image_geometry/
+/reports/sequential_notebooks/
+/unity/TerrainDataset/Library/
+/unity/TerrainDataset/Temp/
+/unity/TerrainDataset/Logs/
+/unity/TerrainDataset/obj/
+/unity/TerrainDataset/UserSettings/
