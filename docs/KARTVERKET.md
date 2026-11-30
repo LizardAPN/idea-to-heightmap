@@ -69,7 +69,7 @@ python scripts/prepare_local_data.py --config configs/kartverket.yaml --force
 
 `--force` сначала собирает новый результат в staging-каталоге. Только после успешной проверки прежний processed-каталог переименовывается в `*.backup-<UTC timestamp>`, а новый становится рабочим. Исходные файлы не удаляются. Неудачный запуск оставляет staging с `FAILED.json` для диагностики. Не запускайте две подготовки одного и того же `paths.processed` одновременно.
 
-Анализ доступен из `notebooks/02_kartverket_prepare.ipynb` либо через Python API:
+Анализ доступен из `notebooks/01_prepare_dem.ipynb` либо через Python API:
 
 ```python
 from pathlib import Path

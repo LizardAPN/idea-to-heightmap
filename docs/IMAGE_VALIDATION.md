@@ -1,0 +1,85 @@
+# Фактическая проверка последовательного RGB workflow
+
+Дата: **30 ноября 2026**. Этот отчёт относится к согласованному маршруту **00–06** и отделяет выполненные проверки от ещё не выполненного обучения.
+
+## Среда и пределы
+
+Доступны Python 3.12.14 и системный Python 3.13, NumPy, SciPy, Pillow, Matplotlib, PyYAML; в системном Python есть nbformat и GDAL. **PyTorch, Unity Editor и C# compiler отсутствуют.** Пакеты, Editor, DINO/MoGe и исходные DTM в этой проверке не устанавливались/не скачивались.
+
+## Итоговые проверки
+
+| Проверка | Результат |
+|---|---|
+| `scripts/test_image_pipeline.py --allow-missing-torch` | **119 tests: 92 passed, 27 skipped**, exit 0 только в явно ограниченном режиме |
+| `scripts/test_data_pipeline.py` | **39/39 passed**, без skips; реальные операции GDAL на синтетических GeoTIFF |
+| `scripts/validate_image_notebooks.py` | Все **7 этапов** найдены через registry; nbformat и AST проходят |
+| Перенос всех семи notebook в глубокие подпапки временной копии | Validator находит каждый по постоянному ID; builder сохраняет новые места и не создаёт файлы по старым путям |
+| Повторный rebuild notebook | Побайтово идентичен; стабильные cell IDs |
+| Дубли ID и потеря metadata | Явные ошибки; Jupyter `.ipynb_checkpoints` не считаются активными копиями |
+| Перенос workflow вместе с проектом | Относительные пути, schema1 migration, checkpoints, выбор и SHA проверены тестами без Torch |
+| CLI из root и вложенной папки | Одинаковое разрешение путей; `status` работает без Torch |
+| Перенос evaluation/domain cache | Возвращаются актуальные локаторы; request hashes, сохранённый JSON и численные данные не подменяются |
+| Локальные Markdown-ссылки | Проверены; битых ссылок в актуальной документации не найдено |
+
+19 workflow tests включают прежние overrides и новые plan/state/selection contracts. 11 path tests проверяют CLI, кеши и отключение установщика только в execution copy; 6 registry tests — перемещения, навигацию, дубли и порядок зависимостей. Эти числа входят в общие 119 tests, а не добавляются к ним повторно.
+
+27 пропущенных Torch tests уже содержат реальные forward/backward, обучение четырёх семейств, EMA/checkpoint reload, RNG resume, accumulation, style/noise, inference и RAW-проверки. Их пропуск **не является успешным численным запуском**. Строгий runner без `--allow-missing-torch` считает пропуски незавершённой проверкой и возвращает exit 2.
+
+## Реально выполненная последовательность 00–03
+
+Новые исходники исполнялись из cwd `notebooks/` через `scripts/execute_data_notebook.py`. Это последовательный AST runner обычных Python-ячеек, **не Jupyter kernel**. В исполняемой копии 00 установлен `INSTALL_DEPENDENCIES=False`; исходный параметр для пользователя сохранён.
+
+| Ноутбук | Выполненные code cells | Error outputs |
+|---|---:|---:|
+| 00_environment | 4/4 | 0 |
+| 01_prepare_dem, procedural mode | 5/5 | 0 |
+| 02_build_dataset | 6/6 | 0 |
+| 03_geometry_diagnostics | 7/7 | 0 |
+
+01 правильно сообщил, что DEM не нужен. 02 проверил и переиспользовал реальный корпус, созданный первоначальной RGB-реализацией:
+
+```text
+12 независимых геометрий, 144 RGB-пары
+train 96, val 24, test 24
+heightmap 32 × 32, RGB 64 × 64
+extent 1024 м, стили natural/toon/clay
+```
+
+Состояние теперь хранит schema 2 и относительный dataset path. Corpus fingerprint и привязка к `image_plan.json` совпадают. CLI `status` фактически показал `plan_ready=true`, `dataset_ready=true`, `training_ready=false` и следующий обязательный этап `04_train_models`.
+
+03 использует validation sample `procedural_42_000000_v000_natural`. Получено:
+
+```text
+projection_roundtrip_max_px = 1.5888218580782548e-14
+optical_depth_roundtrip_max_m = 4.547473508864641e-13
+observed_heightmap_fraction = 0.3564453125
+```
+
+Это проверка известной камеры и сохранённой разметки. Она не измеряет качество нейросети. MoGe выключена и не запускалась. Два графика датасета и график геометрии просмотрены: подписи читаемы, depth и маски согласованы с высотами.
+
+Исполненные copies, HTML и QA-изображения находятся локально в игнорируемой папке `reports/sequential_notebooks/`. В архив исходников generated artifacts не включены.
+
+## Дополнительно: настоящий путь GeoTIFF → DEM → RGB-пары
+
+В отдельном временном проекте выполнена ветка `SOURCE_MODE="dem"` на трёх синтетических GeoTIFF 64×64, исходный шаг 2 м, EPSG:25833. Train/val/test имеют разные формы и регионы, разнесённые на 4 км. Это тестовые численные данные, не скачанные реальные территории Kartverket.
+
+Фактические ячейки 01 прошли 5/5, ячейки 02 — 6/6, оба exit 0, без error outputs. GDAL подготовил три DEM-патча 32×32 с шагом 4 м, по одному на split. Затем получены шесть пар RGB/heightmap с одним ракурсом и двумя стилями: train/val/test по две пары. Аудит вернул `passed=true` и `files_verified=true`; workflow создан в schema 2.
+
+Рабочие plan/workflow основного проекта побайтово совпали до и после проверки. Исполненные copies и verification JSON сохранены в `reports/sequential_notebooks/dem_fixture/`. Это подтверждает новую DEM-ветку подготовки без скачивания и без обучения моделей.
+
+## Что осталось проверить численно
+
+**04–06 не выполнялись**: Torch отсутствует. Настоящий Jupyter kernel, pretrained DINO, GPU training и Unity Editor также не запускались. Python Unity tests используют обозначенный stub процесса; они подтверждают контракт импорта и поведения при сбое, но не компиляцию C#/shader.
+
+После подготовки окружения:
+
+```bash
+python scripts/test_image_pipeline.py
+python scripts/validate_image_notebooks.py --execute
+```
+
+Kernel-runner создаёт временную kernelspec текущего Python, исполняет каждый notebook из его фактической папки и сохраняет copies даже при ошибке. Проверка требует smoke/procedural/numpy defaults и отключает установку/downloads в исполняемых копиях. На временной копии с перенесёнными notebook отсутствие Torch корректно завершило `--execute` с exit 2 **до выполнения ячеек и создания runs**.
+
+GitHub Actions workflow обновлён на семь последовательных этапов, но **CI в ходе этой локальной подготовки не запускалась**. Наличие workflow-файла не означает успешный CI.
+
+После CPU smoke отдельно нужны pilot с реальным DINO/GPU, маленький корпус через настоящий Unity Editor и проверка качества на независимых регионах/художественных референсах. Accuracy, скорость, VRAM и преимущество одной архитектуры над другой пока не измерены.

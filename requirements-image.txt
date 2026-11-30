@@ -1,0 +1,3 @@
+# Notebook 00 installs a platform-appropriate PyTorch build first.
+# DINOv2 needs no torchvision/timm dependency for this pinned inference path.
+-e .[image,notebook]

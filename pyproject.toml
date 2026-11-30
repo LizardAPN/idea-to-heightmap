@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "idea-to-heightmap"
-version = "0.3.0"
-description = "Local DTM data pipeline and four trainable models for controllable Unity heightmaps"
+version = "0.4.0"
+description = "Perspective image to Unity terrain: paired rendering, four models and reproducible notebooks"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -13,11 +13,13 @@ dependencies = [
     "scipy>=1.11,<2",
     "matplotlib>=3.9,<4",
     "PyYAML>=6,<7",
+    "Pillow>=10,<13",
 ]
 
 [project.optional-dependencies]
 geo = ["rasterio>=1.4.3,<2"]
 train = ["torch>=2.7,<3"]
+image = ["torch>=2.7,<3"]
 notebook = ["jupyterlab>=4,<5", "nbformat>=5.9,<6", "nbclient>=0.10,<1", "ipykernel>=6,<8"]
 legacy = ["pandas>=2", "scikit-learn>=1.4", "boto3>=1.26", "mlflow>=2", "fastapi>=0.85", "uvicorn>=0.20", "mypy_boto3_s3>=1.26", "seaborn>=0.13"]
 dev = [
@@ -32,10 +34,11 @@ production = ["gunicorn>=20.0.0", "uvicorn>=0.20.0", "fastapi>=0.85.0"]
 
 [project.scripts]
 heightmap-data = "heightmap_data.__main__:main"
+heightmap-image = "heightmap_image.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["heightmap_data*", "heightmap_ml*"]
+include = ["heightmap_data*", "heightmap_ml*", "heightmap_image*"]
 
 [tool.uv]
 dev-dependencies = ["pytest", "black", "isort", "jupyter"]

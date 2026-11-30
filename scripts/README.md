@@ -1,9 +1,14 @@
 # CLI проекта
 
-Запускайте скрипты из корня репозитория тем Python, которым открывается notebook. Скрипты добавляют `src/` в import path; editable-install самого проекта не обязателен, если зависимости уже установлены.
+Запускайте скрипты тем Python, которым открывается notebook. Скрипты добавляют `src/` в import path; editable-install самого проекта не обязателен, если зависимости уже установлены. Новый RGB CLI разрешает пути от корня проекта независимо от cwd внутри него; `--project-root` задаёт корень явно. Старые самостоятельные CLI ниже по-прежнему удобнее вызывать из корня.
 
 | Скрипт | Назначение |
 |---|---|
+| `image_pipeline.py` | RGB API: status, data, audit, train, evaluate, generate; пути относительно project root |
+| `test_image_pipeline.py` | Новые data/geometry/models/resume/inference tests; skips дают exit 2 без явного data-only флага |
+| `smoke_image_pipeline.py` | Реальное маленькое CPU-обучение и экспорт четырёх RGB-моделей; требует PyTorch |
+| `validate_image_notebooks.py` | Находит семь этапов по registry/metadata; проверяет схему/синтаксис. `--execute` запускает smoke в Jupyter из реальных папок ноутбуков, выключая установку/downloads в копиях |
+| `build_image_notebooks.py` | Пересоздаёт авторские 00–06, сохраняя перенесённые расположения и стабильные cell IDs; пользователю для экспериментов не требуется |
 | `check_environment.py` | Read-only проверка зависимостей и операции CUDA; ошибка при отсутствующей обязательной зависимости |
 | `prepare_local_data.py` | Проверка и подготовка локальных Kartverket GeoTIFF; `--inspect` без записи, `--force` с backup |
 | `train_heightmap.py` | Обучение одного YAML-эксперимента; `--resume` с границы эпохи |
@@ -15,7 +20,7 @@
 | `data_pipeline.py` | Предыдущий downloader/prepare/analyze для Copernicus pilot |
 | `execute_data_notebook.py` | Ограниченный последовательный runner обычных Python-ячеек без Jupyter kernel |
 
-Каждый CLI имеет `--help`. Команды полного процесса и resume приведены в [TRAINING.md](../docs/TRAINING.md).
+Каждый CLI имеет `--help`. Последовательный RGB маршрут: [IMAGE_WORKFLOW.md](../docs/IMAGE_WORKFLOW.md). Команды отдельного coarse/anchor baseline: [TRAINING.md](../docs/TRAINING.md). Низкоуровневый `image_pipeline.py train --config ...` выполняет один standalone experiment; для автоматической регистрации набора и выбора следующего этапа используется notebook 04 / `train_suite`.
 
 ```bash
 python scripts/check_environment.py --mode all
@@ -28,4 +33,4 @@ python scripts/train_heightmap.py --config configs/experiments/unet.yaml
 
 `test_training.py --allow-skips` позволяет ограниченную диагностику без PyTorch; вывод INCOMPLETE не подтверждает работоспособность моделей. Smoke завершится ошибкой до создания синтетических данных, если PyTorch не установлен.
 
-Новые CLI не устанавливают ПО и не скачивают исходники/веса. Старый `setup_environment.sh` сохранён как явный установщик исходного шаблона; он может устанавливать uv и зависимости при самостоятельном запуске. Для нового workflow предпочтительны инструкции из корневого README и выбор нужной CPU/CUDA-сборки PyTorch.
+CLI не устанавливают ПО. RGB-обучение может скачать закреплённые исходники/веса DINO только при явном `encoder.allow_download=true`; smoke этого не требует. Notebook 00 содержит отдельный явно включённый установщик. Старый `setup_environment.sh` сохранён как установщик исходного шаблона; для нового workflow предпочтителен 00 и [IMAGE_WORKFLOW.md](../docs/IMAGE_WORKFLOW.md).

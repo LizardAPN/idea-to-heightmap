@@ -1,0 +1,65 @@
+schema_version: 1
+family: dit
+profile: pilot
+seed: 42
+output_dir: runs/image_pilot/dit_seed42
+data:
+  root: data/processed/image_pilot_procedural_v1_numpy
+  image_size: 224
+  height_size: 64
+  augment: false
+encoder:
+  name: dinov2_vits14
+  token_dim: 128
+  token_grid: 8
+  freeze: true
+  pretrained: true
+  allow_download: false
+  local_repo: null
+  repo: facebookresearch/dinov2:7764ea0f912e53c92e82eb78a2a1631e92725fc8
+model:
+  base_channels: 32
+  channel_mults:
+  - 1
+  - 2
+  - 4
+  num_res_blocks: 1
+  attention_heads: 4
+  attention_levels:
+  - 2
+  dropout: 0.0
+  hidden_size: 128
+  depth: 4
+  num_heads: 4
+  patch_size: 2
+  mlp_ratio: 4.0
+vae:
+  latent_channels: 4
+  base_channels: 32
+  epochs: 10
+  kl_weight: 1.0e-05
+  gradient_weight: 0.05
+diffusion:
+  timesteps: 200
+  schedule: cosine
+  cond_dropout: 0.1
+  min_snr_gamma: 5.0
+  sampling_steps: 20
+  guidance_scale: 1.0
+training:
+  device: auto
+  epochs: 15
+  batch_size: 2
+  grad_accumulation: 4
+  num_workers: 0
+  learning_rate: 0.0002
+  weight_decay: 0.01
+  warmup_epochs: 2
+  ema_decay: 0.999
+  amp: true
+  max_grad_norm: 1.0
+  gradient_weight: 0.05
+  style_consistency_weight: 0.0
+  early_stopping_patience: 15
+  limit_train_batches: null
+  limit_val_batches: null
