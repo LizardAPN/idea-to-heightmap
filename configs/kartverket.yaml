@@ -1,0 +1,39 @@
+# Local source files only: this configuration performs no downloads.
+schema_version: 1
+dataset_id: kartverket_dtm4
+source_type: local_geotiff
+data_kind: DTM
+target_crs: EPSG:25833
+# Confirm the exact datum/realization in export metadata (NN2000, NN2000:2018 or NN2000:2025).
+# This value is a user declaration; the pipeline never guesses or transforms vertical heights.
+vertical_datum: NN2000
+height_units: m
+license:
+  name: CC BY 4.0 (verify the selected Kartverket project/export)
+  source_url: https://hoydedata.no/
+  attribution: "Terrengdata: Kartverket / Geovekst; retain the exact project attribution supplied with each export."
+paths:
+  raw: data/raw/kartverket
+  processed: data/processed/kartverket_dtm4
+  reports: reports/kartverket_dtm4
+resolution_m: 4.0
+patch_size: 256
+stride: 256
+# Area averaging is appropriate when reducing a 1 m DTM to a 4 m grid.
+resampling: average
+min_valid_fraction: 1.0
+min_land_fraction: 0.0
+max_land_fraction: 1.0
+# Reject flat sea/constant patches before cross-split duplicate checks.
+# This also excludes almost-flat land (height range <1 m per 1024 m footprint).
+min_relief_m: 1.0
+land_threshold_m: 1.0
+split_buffer_m: 1024.0
+limits:
+  max_files: 256
+  max_source_pixels: 250000000
+  max_projected_pixels: 250000000
+  max_region_pixels: 250000000
+  max_native_region_pixels: 1000000000
+  # null = full run. Integer >=3 = explicit balanced smoke cap across train/val/test.
+  max_patches: null

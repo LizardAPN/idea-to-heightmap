@@ -1,0 +1,31 @@
+schema_version: 1
+family: dit
+seed: 42
+data:
+  processed: data/processed/kartverket_dtm4
+  augment: true
+conditioning:
+  coarse_factor: 32
+  anchor_count: 32
+  coarse_dropout: 0.15
+  anchor_dropout: 0.1
+model:
+  hidden_size: 256
+  depth: 6
+  num_heads: 8
+  patch_size: 8
+diffusion:
+  timesteps: 1000
+  schedule: cosine
+  sampling_steps: 50
+  cond_dropout: 0.1
+  guidance_scale: 1.5
+training:
+  epochs: 100
+  batch_size: 2
+  learning_rate: 0.0001
+  amp: true
+  grad_accumulation: 2
+  device: auto
+  num_workers: 0
+output_dir: runs/dit

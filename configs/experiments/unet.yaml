@@ -1,0 +1,23 @@
+schema_version: 1
+family: unet
+seed: 42
+data:
+  processed: data/processed/kartverket_dtm4
+  augment: true
+conditioning:
+  coarse_factor: 32
+  anchor_count: 32
+  coarse_dropout: 0.15
+  anchor_dropout: 0.1
+model:
+  base_channels: 32
+  channel_mults: [1, 2, 4]
+training:
+  epochs: 100
+  batch_size: 8
+  learning_rate: 0.0002
+  gradient_weight: 0.05
+  amp: true
+  device: auto
+  num_workers: 0
+output_dir: runs/unet

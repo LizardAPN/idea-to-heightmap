@@ -71,3 +71,13 @@ uv.lock
 /reports/notebook_preview/
 *.tif.aux.xml
 *.part
+
+# Training artifacts, user controls and evaluation outputs stay local.
+/runs/
+/outputs/
+/data/conditions/
+/reports/kartverket_dtm4/
+/reports/training/
+*.pt
+*.pth
+*.safetensors
