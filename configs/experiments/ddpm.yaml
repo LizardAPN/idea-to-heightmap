@@ -1,0 +1,29 @@
+schema_version: 1
+family: ddpm
+seed: 42
+data:
+  processed: data/processed/kartverket_dtm4
+  augment: true
+conditioning:
+  coarse_factor: 32
+  anchor_count: 32
+  coarse_dropout: 0.15
+  anchor_dropout: 0.1
+model:
+  base_channels: 32
+  channel_mults: [1, 2, 4]
+diffusion:
+  timesteps: 1000
+  schedule: cosine
+  sampling_steps: 50
+  cond_dropout: 0.1
+  guidance_scale: 1.5
+training:
+  epochs: 100
+  batch_size: 4
+  learning_rate: 0.0002
+  amp: true
+  grad_accumulation: 1
+  device: auto
+  num_workers: 0
+output_dir: runs/ddpm

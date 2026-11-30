@@ -1,148 +1,31 @@
-# Директория скриптов
+# CLI проекта
 
-Эта директория содержит вспомогательные скрипты для автоматизации общих задач в жизненном цикле ML проекта.
+Запускайте скрипты из корня репозитория тем Python, которым открывается notebook. Скрипты добавляют `src/` в import path; editable-install самого проекта не обязателен, если зависимости уже установлены.
 
-## Структура файлов
+| Скрипт | Назначение |
+|---|---|
+| `check_environment.py` | Read-only проверка зависимостей и операции CUDA; ошибка при отсутствующей обязательной зависимости |
+| `prepare_local_data.py` | Проверка и подготовка локальных Kartverket GeoTIFF; `--inspect` без записи, `--force` с backup |
+| `train_heightmap.py` | Обучение одного YAML-эксперимента; `--resume` с границы эпохи |
+| `evaluate_heightmap.py` | MAE/RMSE в метрах, уклоны, anchors/coarse, разнообразие; val или test |
+| `generate_heightmap.py` | Checkpoint + условия → NPY, preview, Unity RAW и metadata |
+| `smoke_heightmap.py` | Маленькая синтетическая CPU-проверка четырёх training/sampling-путей; нужен PyTorch |
+| `test_training.py` | Все heightmap-тесты; обязательные skips считаются неуспехом |
+| `test_data_pipeline.py` | Только тесты данных: analysis, download, geo, local; не проверяет нейросети |
+| `data_pipeline.py` | Предыдущий downloader/prepare/analyze для Copernicus pilot |
+| `execute_data_notebook.py` | Ограниченный последовательный runner обычных Python-ячеек без Jupyter kernel |
 
-- `setup_environment.sh` - Скрипт настройки окружения
-- Дополнительные bash/python скрипты для автоматизации проекта
+Каждый CLI имеет `--help`. Команды полного процесса и resume приведены в [TRAINING.md](../docs/TRAINING.md).
 
-## Доступные скрипты
-
-### setup_environment.sh
-
-Настраивает среду разработки со всеми необходимыми зависимостями.
-
-**Использование:**
 ```bash
-chmod +x scripts/setup_environment.sh
-./scripts/setup_environment.sh
+python scripts/check_environment.py --mode all
+python scripts/test_training.py
+python scripts/smoke_heightmap.py --output runs/smoke
+python scripts/prepare_local_data.py --config configs/kartverket.yaml --inspect
+python scripts/prepare_local_data.py --config configs/kartverket.yaml
+python scripts/train_heightmap.py --config configs/experiments/unet.yaml
 ```
 
-**Что делает:**
-1. Проверяет установлен ли UV, устанавливает если отсутствует
-2. Создает виртуальное окружение
-3. Устанавливает зависимости проекта из pyproject.toml
-4. Настраивает pre-commit хуки (если сконфигурированы)
+`test_training.py --allow-skips` позволяет ограниченную диагностику без PyTorch; вывод INCOMPLETE не подтверждает работоспособность моделей. Smoke завершится ошибкой до создания синтетических данных, если PyTorch не установлен.
 
-**Настройка:**
-Вы можете модифицировать этот скрипт чтобы:
-- Изменить версию Python
-- Добавить дополнительные шаги настройки
-- Интегрировать с другими инструментами (Docker, conda, и т.д.)
-
-## Лучшие практики для добавления скриптов
-
-1. **Соглашение об именовании**: Используйте описательные имена с подчеркиваниями для разделения слов
-   - ✅ `deploy_model.sh`
-   - ✅ `run_experiments.py`
-   - ❌ `script1.sh`
-
-2. **Shebang строки**: Всегда включайте подходящие shebang строки для возможности выполнения
-   ```bash
-   #!/bin/bash
-   ```
-   ```python
-   #!/usr/bin/env python3
-   ```
-
-3. **Документация**: Включайте заголовочный комментарий объясняющий что делает скрипт
-   ```bash
-   #!/bin/bash
-   # deploy_model.sh - Развертывает обученную модель в продакшен
-   # Использование: ./scripts/deploy_model.sh [--stage] [--prod]
-   ```
-
-4. **Обработка ошибок**: Включайте базовую обработку ошибок
-   ```bash
-   set -e  # Выход при любой ошибке
-   ```
-
-5. **Идемпотентность**: Делайте скрипты идемпотентными когда возможно (безопасны для многократного запуска)
-
-6. **Зависимости**: Четко документируйте любые внешние зависимости
-
-## Общие шаблоны скриптов
-
-### Шаблон Bash скрипта
-```bash
-#!/bin/bash
-# Краткое описание того что делает скрипт
-
-set -e  # Выход при ошибке
-
-# Функция для вывода справки
-usage() {
-    echo "Использование: $0 [ОПЦИИ]"
-    echo "Опции:"
-    echo "  -h, --help    Показать эту справку"
-    echo "  --verbose     Включить подробный вывод"
-}
-
-# Разбор аргументов командной строки
-VERBOSE=false
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --verbose)
-            VERBOSE=true
-            shift
-            ;;
-        *)
-            echo "Неизвестная опция: $1"
-            usage
-            exit 1
-            ;;
-    esac
-done
-
-# Основная логика скрипта здесь
-echo "Запуск скрипта..."
-if [ "$VERBOSE" = true ]; then
-    echo "Включен подробный режим"
-fi
-```
-
-### Шаблон Python скрипта
-```python
-#!/usr/bin/env python3
-"""
-Краткое описание того что делает скрипт
-
-Использование:
-    python scripts/script_name.py [ОПЦИИ]
-"""
-
-import argparse
-import sys
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--verbose', '-v', action='store_true', 
-                        help='Включить подробный вывод')
-    
-    args = parser.parse_args()
-    
-    print("Запуск скрипта...")
-    if args.verbose:
-        print("Включен подробный режим")
-
-if __name__ == '__main__':
-    main()
-```
-
-## Интеграция с Makefile
-
-Большинство скриптов в этой директории интегрированы с Makefile проекта для удобного выполнения:
-```bash
-make install      # Запускает скрипт установки
-make test         # Запускает тесты
-make data         # Обрабатывает данные
-make train        # Обучает модель
-make evaluate     # Оценивает модель
-```
-
-Проверьте корневой Makefile для всех доступных команд.
+Новые CLI не устанавливают ПО и не скачивают исходники/веса. Старый `setup_environment.sh` сохранён как явный установщик исходного шаблона; он может устанавливать uv и зависимости при самостоятельном запуске. Для нового workflow предпочтительны инструкции из корневого README и выбор нужной CPU/CUDA-сборки PyTorch.

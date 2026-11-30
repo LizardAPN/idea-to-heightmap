@@ -170,6 +170,12 @@ def analyze_dataset(processed_dir: str | Path, report_dir: str | Path) -> dict[s
     report_dir.mkdir(parents=True, exist_ok=True)
     summary_path = processed_dir / "summary.json"
     preparation = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
+    config_path = processed_dir / "config.snapshot.json"
+    configuration = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+    product = preparation.get("product", configuration.get("product", configuration.get("data_kind", "DEM")))
+    product_kind = configuration.get("data_kind", "DSM" if "Copernicus" in product else product if product in ("DTM", "DSM") else "DEM")
+    datums = sorted({record.get("vertical_datum", preparation.get("vertical_datum", "не указан")) for record in records})
+    datum_label = ", ".join(datums)
     normalization_path = processed_dir / "normalization.json"
     normalization = json.loads(normalization_path.read_text(encoding="utf-8")) if normalization_path.exists() else {}
 
@@ -280,6 +286,11 @@ def analyze_dataset(processed_dir: str | Path, report_dir: str | Path) -> dict[s
         "schema_version": 1,
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "dataset_id": preparation.get("dataset_id", processed_dir.name),
+        "source_product": product,
+        "data_kind": product_kind,
+        "vertical_datums": datums,
+        "vertical_datum_status": sorted({source.get("vertical_datum_status", "source_metadata")
+                                          for source in preparation.get("raw_sources", [])}),
         "patch_count": len(records),
         "source_count": len({record["source_id"] for record in records}),
         "patch_counts_by_split": dict(Counter(record["split"] for record in records)),
@@ -288,7 +299,7 @@ def analyze_dataset(processed_dir: str | Path, report_dir: str | Path) -> dict[s
         "resolution_m": sorted({record["resolution_m"] for record in records}),
         "patch_sizes_px": sorted({f"{row['height_px']}x{row['width_px']}" for row in patch_rows}),
         "population": "Только принятые патчи; пиксели учитываются с повторениями при перекрывающемся stride.",
-        "land_proxy_definition": "height_m > land_threshold_m из конфигурации (pilot: 1 м), только valid; это не маска воды.",
+        "land_proxy_definition": "height_m > land_threshold_m из конфигурации, только valid; это не маска воды.",
         "slope_population": "Только finite slope_deg на valid land_proxy, море/низкая суша ниже порога исключены.",
         "histograms": "Точные counts по всем pixel occurrences, без случайной подвыборки.",
         "regional_height_quantiles": "Оценка из общей гистограммы с линейной интерполяцией внутри bin.",
@@ -299,12 +310,14 @@ def analyze_dataset(processed_dir: str | Path, report_dir: str | Path) -> dict[s
         "checks": checks,
         "preparation": preparation,
         "limitations": [
-            "Copernicus DEM является DSM: деревья/постройки могут влиять на высоту.",
+            ("DSM описывает поверхность: деревья/постройки могут влиять на высоту." if product_kind == "DSM" else
+             "DTM выбран как модель рельефа; продукт и вертикальный датум сверяются с метаданными экспорта." if product_kind == "DTM" else
+             "Тип модели и вертикальный датум нужно проверить в метаданных источника."),
             "Это патчи поверхности; вода не предоставляет глубину озера или моря.",
-            "Пилот из трёх регионов проверяет pipeline, но не достаточен для обучения универсального генератора.",
+            "Объём и представительность выбранных регионов требуют отдельной оценки до обучения генератора.",
             "Разделение по регионам предотвращает локальную утечку, но одновременно создаёт domain shift.",
-            "Перепроекция в сетку 30 м не добавляет деталей к исходным спутниковым измерениям.",
-            "Патч 128×128 с pixel_size=30 м имеет footprint 3840×3840 м; это не готовый остров 800 м.",
+            "Перепроекция не добавляет деталей к исходным измерениям; размер целевой ячейки указан в resolution_m.",
+            "Footprint принятых патчей, м: " + "; ".join(sorted({f"{row['footprint_width_m']:g}×{row['footprint_height_m']:g}" for row in patch_rows})) + ". Это фрагменты территории, без гарантии целого острова.",
             "RGB-снимки, подписи, маски озёр и измеренная батиметрия в этом наборе отсутствуют.",
         ],
     }
@@ -314,7 +327,8 @@ def analyze_dataset(processed_dir: str | Path, report_dir: str | Path) -> dict[s
                         region_keys=np.array(list(histograms)),
                         height_counts=np.stack([item["height"] for item in histograms.values()]),
                         land_slope_counts=np.stack([item["land_slope"] for item in histograms.values()]))
-    figures = _make_figures(processed_dir, report_dir, records, patch_rows, region_rows, histograms, height_edges, slope_edges)
+    figures = _make_figures(processed_dir, report_dir, records, patch_rows, region_rows, histograms, height_edges, slope_edges,
+                            product_kind=product_kind, vertical_datum=datum_label)
     summary["figures"] = figures
     (report_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return summary
@@ -323,7 +337,7 @@ def analyze_dataset(processed_dir: str | Path, report_dir: str | Path) -> dict[s
 def _make_figures(processed_dir: Path, report_dir: Path, records: list[dict[str, Any]],
                   patch_rows: list[dict[str, Any]], region_rows: list[dict[str, Any]],
                   histograms: dict[str, dict[str, np.ndarray]], height_edges: np.ndarray,
-                  slope_edges: np.ndarray) -> list[str]:
+                  slope_edges: np.ndarray, product_kind: str = "DEM", vertical_datum: str = "не указан") -> list[str]:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -360,7 +374,7 @@ def _make_figures(processed_dir: Path, report_dir: Path, records: list[dict[str,
         axis.set_xlabel("Смещение к востоку, км")
         axis.set_ylabel("Смещение к югу, км")
         axis.set_aspect("equal")
-    fig.colorbar(image, ax=list(axes[0]), label="DSM-высота, м (EGM2008)", shrink=.7)
+    fig.colorbar(image, ax=list(axes[0]), label=f"{product_kind}-высота, м ({vertical_datum})", shrink=.7)
     fig.suptitle("Принятые патчи на метрической сетке\nСерые клетки — исключённые участки или отсутствие покрытия; это не море", fontsize=14)
     overview = "01_regions.png"
     fig.savefig(report_dir / overview, dpi=145)
@@ -405,7 +419,7 @@ def _make_figures(processed_dir: Path, report_dir: Path, records: list[dict[str,
     fig, axes = plt.subplots(2, 2, figsize=(10, 9), constrained_layout=True)
     image = axes[0, 0].imshow(h, cmap="terrain", extent=extent, interpolation="nearest")
     fig.colorbar(image, ax=axes[0, 0], label="Высота, м", shrink=.8)
-    axes[0, 0].set_title("DSM: сохранены исходные высоты")
+    axes[0, 0].set_title(f"{product_kind}: высоты в метрах, {vertical_datum}")
     hillshade = LightSource(azdeg=315, altdeg=45).hillshade(np.nan_to_num(h), vert_exag=1, dx=res, dy=res)
     hillshade[~data["valid_mask"][0]] = np.nan
     axes[0, 1].imshow(hillshade, cmap="gray", vmin=0, vmax=1, extent=extent, interpolation="nearest")
@@ -429,7 +443,7 @@ def _make_figures(processed_dir: Path, report_dir: Path, records: list[dict[str,
     # Same units on all axes and matched box aspect: no hidden vertical exaggeration.
     axis.plot_surface(xx * res / 1000, yy * res / 1000, h / 1000, cmap="terrain", rcount=80, ccount=80, linewidth=0, antialiased=True)
     axis.set(xlabel="Восток, км", ylabel="Юг, км", zlabel="Высота, км",
-             title=f"3D-проверка формы · {selected_id}\nВертикальный масштаб ×1; поверхность DSM, не готовый игровой остров")
+             title=f"3D-проверка формы · {selected_id}\nВертикальный масштаб ×1; {product_kind}, фрагмент территории")
     z_extent = max(.05, float(np.nanmax(h) - np.nanmin(h)) / 1000)
     axis.set_box_aspect((max(.001, (h.shape[1] - 1) * res / 1000), max(.001, (h.shape[0] - 1) * res / 1000), z_extent))
     axis.view_init(elev=33, azim=-55)

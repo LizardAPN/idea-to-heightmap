@@ -1,50 +1,64 @@
-UV = uv
 PYTHON ?= python
+CONFIG ?= configs/experiments/unet.yaml
+LOCAL_CONFIG ?= configs/kartverket.yaml
+CHECKPOINT ?= runs/unet/checkpoints/best.pt
+DATASET ?= data/processed/kartverket_dtm4
+EVAL_OUTPUT ?= reports/training/unet_val
+SMOKE_OUTPUT ?= runs/smoke
 
-.PHONY: help install install-dev install-prod test test-legacy lint format data data-download data-prepare data-analyze data-test train evaluate serve docker clean mlflow-ui
+.PHONY: help install install-train install-dev install-prod check test data-test test-legacy lint format data data-inspect data-copernicus data-download data-prepare data-analyze smoke train evaluate train-legacy evaluate-legacy serve docker clean mlflow-ui
 
 help:
-	@echo "Доступные команды:"
-	@echo "  make install     Установить базовые зависимости"
-	@echo "  make install-dev Установить зависимости для разработки"
-	@echo "  make install-prod Установить зависимости для продакшена"
-	@echo "  make test        Проверить новый DEM pipeline (unittest)"
-	@echo "  make test-legacy Проверить старый CSV/Random Forest шаблон (нужен legacy extra)"
-	@echo "  make lint        Проверить код линтером"
-	@echo "  make format      Форматировать код"
-	@echo "  make data        Скачать, подготовить и проанализировать DEM"
-	@echo "  make data-test   Проверить новый DEM pipeline (то же, что make test)"
-	@echo "  make train       Старый CSV-шаблон: обучение Random Forest"
-	@echo "  make evaluate    Старый CSV-шаблон: оценка модели"
-	@echo "  make serve       Запустить API сервер"
-	@echo "  make docker      Собрать Docker образ"
-	@echo "  make mlflow-ui   Запустить интерфейс MLflow"
-	@echo "  make clean       Очистить временные файлы"
+	@echo "  make check              Проверить зависимости и устройство без установки"
+	@echo "  make test               Строгий gate данных и моделей; skips дают ошибку"
+	@echo "  make data-test          Проверить только подготовку/анализ данных"
+	@echo "  make smoke              Маленький synthetic CPU smoke всех моделей"
+	@echo "  make data-inspect       Проверить локальные Kartverket GeoTIFF"
+	@echo "  make data               Подготовить локальные Kartverket GeoTIFF"
+	@echo "  make train CONFIG=...   Обучить один YAML-эксперимент"
+	@echo "  make evaluate CHECKPOINT=... DATASET=... EVAL_OUTPUT=..."
+	@echo "  make data-copernicus    Скачать и обработать предыдущий Copernicus pilot"
+	@echo "  make install-train      Явно установить train/geo/notebook extras"
+	@echo "  make train-legacy       Старый CSV/Random Forest шаблон"
+	@echo "Переменная PYTHON задаёт интерпретатор. Команды и ограничения: docs/TRAINING.md"
 
 install:
-	PYTHONPATH=. $(UV) pip install -e .
+	$(PYTHON) -m pip install -e .
+
+install-train:
+	$(PYTHON) -m pip install -e '.[train,geo,notebook]'
 
 install-dev:
-	PYTHONPATH=. $(UV) pip install -e .[dev]
+	$(PYTHON) -m pip install -e '.[dev]'
 
 install-prod:
-	PYTHONPATH=. $(UV) pip install -e .[production]
+	$(PYTHON) -m pip install -e '.[production]'
 
-test: data-test
+check:
+	$(PYTHON) scripts/check_environment.py --mode all
 
-test-legacy:
-	PYTHONPATH=. $(UV) run pytest tests/test_data.py tests/test_models.py -v --cov=src
+test:
+	$(PYTHON) scripts/test_training.py
 
-lint:
-	PYTHONPATH=. $(UV) run flake8 src/ tests/
-	PYTHONPATH=. $(UV) run black --check src/ tests/
-	PYTHONPATH=. $(UV) run isort --check-only src/ tests/
+data-test:
+	$(PYTHON) scripts/test_data_pipeline.py
 
-format:
-	PYTHONPATH=. $(UV) run black src/ tests/
-	PYTHONPATH=. $(UV) run isort src/ tests/
+smoke:
+	$(PYTHON) scripts/smoke_heightmap.py --output "$(SMOKE_OUTPUT)"
+
+data-inspect:
+	$(PYTHON) scripts/prepare_local_data.py --config "$(LOCAL_CONFIG)" --inspect
 
 data:
+	$(PYTHON) scripts/prepare_local_data.py --config "$(LOCAL_CONFIG)"
+
+train:
+	$(PYTHON) scripts/train_heightmap.py --config "$(CONFIG)"
+
+evaluate:
+	$(PYTHON) scripts/evaluate_heightmap.py --checkpoint "$(CHECKPOINT)" --data "$(DATASET)" --split val --output "$(EVAL_OUTPUT)"
+
+data-copernicus:
 	$(PYTHON) scripts/data_pipeline.py all --config configs/data.yaml
 
 data-download:
@@ -56,23 +70,32 @@ data-prepare:
 data-analyze:
 	$(PYTHON) scripts/data_pipeline.py analyze --config configs/data.yaml
 
-data-test:
-	$(PYTHON) scripts/test_data_pipeline.py
+test-legacy:
+	PYTHONPATH=. $(PYTHON) -m pytest tests/test_data.py tests/test_models.py -v --cov=src
 
-train:
-	PYTHONPATH=. $(UV) run python src/models/train.py
+train-legacy:
+	PYTHONPATH=. $(PYTHON) src/models/train.py
 
-evaluate:
-	PYTHONPATH=. $(UV) run python src/models/evaluate.py
+evaluate-legacy:
+	PYTHONPATH=. $(PYTHON) src/models/evaluate.py
+
+lint:
+	$(PYTHON) -m flake8 src/ tests/
+	$(PYTHON) -m black --check src/ tests/
+	$(PYTHON) -m isort --check-only src/ tests/
+
+format:
+	$(PYTHON) -m black src/ tests/
+	$(PYTHON) -m isort src/ tests/
 
 serve:
-	PYTHONPATH=. $(UV) run uvicorn src.api.app:app --reload --host 0.0.0.0 --port 8000
+	PYTHONPATH=. $(PYTHON) -m uvicorn src.api.app:app --reload --host 0.0.0.0 --port 8000
 
 docker:
 	docker build -t ml-project .
 
 mlflow-ui:
-	PYTHONPATH=. $(UV) run mlflow ui
+	PYTHONPATH=. $(PYTHON) -m mlflow ui
 
 clean:
 	find . -name "*.pyc" -exec rm -f {} \;
