@@ -4,7 +4,7 @@
 
 ## 1. Получить опубликованную ветку
 
-Изменения опубликованы в [PR #3](https://github.com/LizardAPN/idea-to-heightmap/pull/3) из `train/image-conditioned-terrain` в `master`. Для проверки PR не требуется сначала сливать его в `master`.
+Основной pipeline уже принят в `master` через [PR #3](https://github.com/LizardAPN/idea-to-heightmap/pull/3). Руководство и сборщик отчёта добавлены в ту же ветку `train/image-conditioned-terrain` после этого слияния и предложены отдельным PR. Команды ниже получают весь комплект, включая сборщик; для проверки дополнения не требуется сначала сливать его в `master`.
 
 В своём существующем клоне:
 
