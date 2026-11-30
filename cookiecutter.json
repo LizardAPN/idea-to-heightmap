@@ -1,0 +1,9 @@
+{
+    "project_name": "Мой ML проект",
+    "repo_name": "{{ cookiecutter.project_name.lower().replace(' ', '_') }}",
+    "author_name": "Ваше имя",
+    "email": "ваш.email@пример.com",
+    "description": "Шаблон проекта машинного обучения",
+    "python_version": "3.9",
+    "open_source_license": ["MIT", "BSD-3-Clause", "Нет файла лицензии"]
+}
