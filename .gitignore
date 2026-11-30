@@ -62,3 +62,12 @@ mlruns/
 idea-to-heightmap/
 uv.lock
 .coverage
+
+# Generated DEMs/patches stay local; URLs and checksums are versioned in configs.
+/data/raw/
+/data/processed/
+/data/interim/
+/reports/data_pilot/
+/reports/notebook_preview/
+*.tif.aux.xml
+*.part

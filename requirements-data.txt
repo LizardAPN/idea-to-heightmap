@@ -1,0 +1,3 @@
+# Use only in your chosen virtual environment. No credentials are required.
+# Core dependency versions are declared once in pyproject.toml.
+-e .[geo,notebook]
