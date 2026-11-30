@@ -1,11 +1,11 @@
-# {{cookiecutter.project_name}}
+# idea-to-heightmap
 
-{{cookiecutter.description}}
+Разработка нейросети для создания карт высот для unity
 
 ## 📁 Структура проекта
 
 ```
-{{cookiecutter.repo_name}}/
+idea-to-heightmap/
 ├── configs/                    # Конфигурационные файлы
 │   └── config.yaml            # Основной конфигурационный файл
 ├── data/                      # Данные (хранятся локально или в S3)
@@ -33,7 +33,7 @@
 
 ### Предварительные требования
 
-- Python {{cookiecutter.python_version}}
+- Python 3.12
 - Git
 - Make (рекомендуется)
 - Доступ к S3 (для работы с данными в облаке)
@@ -45,7 +45,7 @@
 
 ```bash
 git clone <your-repo-url>
-cd {{cookiecutter.repo_name}}
+cd idea-to-heightmap
 ```
 
 #### Запустите скрипт настройки окружения:
@@ -237,7 +237,7 @@ python src/visualization/visualize.py
 
 ```bash
 make docker
-docker run -p 8000:8000 {{cookiecutter.repo_name}}
+docker run -p 8000:8000 idea-to-heightmap
 ```
 
 ### API сервер

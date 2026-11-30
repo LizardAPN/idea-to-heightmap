@@ -1,14 +1,14 @@
 from setuptools import find_packages, setup
 
 setup(
-    name="{{ cookiecutter.repo_name }}",
+    name="idea-to-heightmap",
     version="0.1.0",
-    description="{{ cookiecutter.description }}",
-    author="{{ cookiecutter.author_name }}",
-    author_email="{{ cookiecutter.email }}",
+    description="Разработка нейросети для создания карт высот для unity",
+    author="LizardAPN",
+    author_email="piskunov-05@bk.ru",
     packages=find_packages(where="src"),
     package_dir={"": "src"},
-    python_requires=">={{ cookiecutter.python_version }}",
+    python_requires=">=3.12",
     install_requires=[
         "numpy>=1.21.0",
         "pandas>=1.3.0",

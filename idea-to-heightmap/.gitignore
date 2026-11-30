@@ -59,6 +59,6 @@ mlruns/
 .dvc/cache
 
 # Cookiecutter
-{{cookiecutter.repo_name}}/
+idea-to-heightmap/
 uv.lock
 .coverage
