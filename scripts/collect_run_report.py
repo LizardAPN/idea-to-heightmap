@@ -1,0 +1,219 @@
+"""Bundle bounded metadata for the current corpus; never upload or run training.
+
+Standard library only. Excludes raw data, model weights, source images and
+notebook contents. This is an evidence collector, not a fresh dataset audit.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.metadata
+import json
+from pathlib import Path
+import platform
+import re
+import subprocess
+from datetime import datetime, timezone
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+MAX_FILE_BYTES = 8 * 1024 * 1024
+MAX_TOTAL_BYTES = 64 * 1024 * 1024
+MAX_FILES = 400
+SECRET = re.compile(r"api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|credential|authorization|^token$", re.I)
+
+
+def safe_file(root: Path, path: Path) -> bool:
+    """Reject symlinks and traversal, including links pointing inside root."""
+    try:
+        relative = path.relative_to(root)
+        if '..' in relative.parts or not path.resolve().is_relative_to(root):
+            return False
+        return path.is_file() and not any(p.is_symlink() for p in [path, *path.parents] if p != root)
+    except (ValueError, OSError):
+        return False
+
+
+def scrub(value, root):
+    if isinstance(value, dict):
+        return {k: '[REDACTED]' if SECRET.search(k) else scrub(v, root) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub(v, root) for v in value]
+    if isinstance(value, str):
+        return value.replace(str(root), '${PROJECT_ROOT}').replace(str(Path.home()), '${USER_HOME}')
+    return value
+
+
+def scrub_yaml(text, root):
+    lines, hidden_indent = [], None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if hidden_indent is not None:
+            if not line.strip() or indent > hidden_indent:
+                continue
+            hidden_indent = None
+        match = re.match(r"^(\s*)([\w\"'-]+)\s*:", line)
+        if match and SECRET.search(match.group(2)):
+            lines.append(match.group(1) + match.group(2) + ": '[REDACTED]'")
+            hidden_indent = indent
+        else:
+            lines.append(scrub(line, root))
+    return '\n'.join(lines) + '\n'
+
+
+def read_object(root, path):
+    if not safe_file(root, path) or path.stat().st_size > MAX_FILE_BYTES:
+        return {}
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+        return value if isinstance(value, dict) else {}
+    except (ValueError, OSError):
+        return {}
+
+
+def candidates(root, plan, workflow):
+    paths = {root / 'runs/image_plan.json', root / 'runs/image_workflow.json'}
+    for field, state, names in [
+        ('dataset_dir', workflow, ('dataset.json', 'normalization.json')),
+        ('dem_processed_dir', plan, ('summary.json', 'normalization.json', 'prepare_metadata.json', 'config.snapshot.json')),
+    ]:
+        if field == 'dem_processed_dir' and plan.get('source_mode') not in {'dem', 'mixed'}:
+            continue
+        value = state.get(field)
+        if not isinstance(value, str) or not value:
+            continue
+        base = Path(value)
+        base = base if base.is_absolute() else root / base
+        if base.resolve().is_relative_to(root / 'data/processed'):
+            paths.update(base / name for name in names)
+    profile, fingerprint = workflow.get('profile'), workflow.get('dataset_fingerprint', '')
+    if profile not in {'smoke', 'pilot', 'full'} or not isinstance(fingerprint, str) or not re.fullmatch(r'[0-9a-f]{64}', fingerprint):
+        return sorted(paths)
+    corpus = fingerprint[:12]
+    runs = root / 'runs' / f'image_{profile}' / corpus
+    for name in ('config.yaml', 'history.json', 'result.json', 'environment.json'):
+        paths.update(runs.glob(f'*/*/{name}'))
+    for name in ('evaluation.json', 'domain_evaluation.json', 'per_sample.csv'):
+        paths.update(runs.glob(f'*/*/evaluation/*/*/{name}'))
+    for name in ('leaderboard.json', 'leaderboard.csv'):
+        paths.update((root / 'reports/image_workflow' / profile / corpus).glob(f'*/*/{name}'))
+    paths.update((root / 'reports/image_geometry' / profile / corpus).glob('*/*/geometry_report.json'))
+    exports = root / 'outputs/image_terrain' / profile / corpus
+    paths.update(exports.glob('*/*/*/generation.json'))
+    for name in ('unity.json', 'preview.png'):
+        paths.update(exports.glob(f'*/*/*/seed_*/{name}'))
+    return sorted(paths)
+
+
+def command(args, cwd):
+    try:
+        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=15)
+        return result.stdout.strip() if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def runtime_info(root):
+    versions = {}
+    for name in ('numpy', 'scipy', 'Pillow', 'matplotlib', 'PyYAML', 'torch', 'rasterio', 'nbformat', 'nbclient', 'ipykernel'):
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            versions[name] = None
+    status = command(['git', 'status', '--porcelain'], root)
+    return {
+        'python': platform.python_version(), 'os': platform.system(), 'machine': platform.machine(),
+        'packages': versions,
+        'git': {'commit': command(['git', 'rev-parse', 'HEAD'], root),
+                'branch': command(['git', 'branch', '--show-current'], root),
+                'dirty': None if status is None else bool(status)},
+        'gpu_driver_query': command(['nvidia-smi', '--query-gpu=name,driver_version,memory.total', '--format=csv,noheader'], root),
+        'note': 'Package versions and driver query only; no Torch import, CUDA tensor test or training performed.',
+    }
+
+
+def notebook_summary(root):
+    result = []
+    folders = (root / 'notebooks', root / 'reports/image_notebooks/kernel')
+    for folder in folders:
+        for path in sorted(folder.rglob('*.ipynb')):
+            if '.ipynb_checkpoints' in path.parts:
+                continue
+            notebook = read_object(root, path)
+            step = notebook.get('metadata', {}).get('heightmap', {}).get('step_id')
+            if not step:
+                continue
+            cells = [c for c in notebook.get('cells', []) if c.get('cell_type') == 'code']
+            result.append({'path': path.relative_to(root).as_posix(), 'step_id': step,
+                           'code_cells': len(cells),
+                           'executed_cells': sum(c.get('execution_count') is not None for c in cells),
+                           'errors': [{'cell_index': i, 'type': out.get('ename', 'unknown')}
+                                      for i, c in enumerate(cells) for out in c.get('outputs', [])
+                                      if out.get('output_type') == 'error']})
+    return result
+
+
+def collect(root: Path, output: Path) -> dict:
+    root = root.resolve()
+    if not (root / 'pyproject.toml').is_file() or not (root / 'src/heightmap_image').is_dir():
+        raise ValueError('Choose the project root containing pyproject.toml and src/heightmap_image')
+    output = output if output.is_absolute() else root / output
+    if output.exists():
+        raise FileExistsError(f'Report already exists; choose another --output: {output}')
+    plan = read_object(root, root / 'runs/image_plan.json')
+    workflow = read_object(root, root / 'runs/image_workflow.json')
+    included, skipped, payloads, total = [], [], [], 0
+    for path in candidates(root, plan, workflow):
+        name = path.relative_to(root).as_posix()
+        if not safe_file(root, path):
+            skipped.append({'path': name, 'reason': 'missing, symlink or outside project'})
+            continue
+        size = path.stat().st_size
+        if size > MAX_FILE_BYTES or total + size > MAX_TOTAL_BYTES or len(included) >= MAX_FILES:
+            skipped.append({'path': name, 'reason': 'size/count limit'})
+            continue
+        data = path.read_bytes()
+        try:
+            if path.suffix == '.json':
+                data = (json.dumps(scrub(json.loads(data), root), ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode()
+            elif path.suffix == '.yaml':
+                data = scrub_yaml(data.decode('utf-8'), root).encode()
+            elif path.suffix == '.csv':
+                data = scrub(data.decode('utf-8'), root).encode()
+        except (ValueError, UnicodeError):
+            skipped.append({'path': name, 'reason': 'invalid text/JSON'})
+            continue
+        if total + len(data) > MAX_TOTAL_BYTES:
+            skipped.append({'path': name, 'reason': 'encoded size limit'})
+            continue
+        payloads.append((name, data))
+        included.append({'path': name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
+        total += len(data)
+    manifest = {'schema_version': 1, 'created_utc': datetime.now(timezone.utc).isoformat(),
+                'current_profile': workflow.get('profile'), 'dataset_fingerprint': workflow.get('dataset_fingerprint'),
+                'active_run_name': workflow.get('active_run_name'), 'runtime': runtime_info(root),
+                'notebooks': notebook_summary(root), 'files': included, 'skipped': skipped,
+                'note': 'Collected existing evidence only. Not a fresh audit or proof of successful training. '
+                        'Notebook execution counts do not prove that all outputs are current. '
+                        'JSON/YAML report copies are redacted; their hashes describe the bundled copies.'}
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('run_report.json', json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False) + '\n')
+        for name, data in payloads:
+            archive.writestr(name, data)
+    return {'archive': str(output), 'files': len(included), 'bytes': output.stat().st_size,
+            'skipped': len(skipped), 'profile': workflow.get('profile'), 'active_run_name': workflow.get('active_run_name')}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--project-root', type=Path, default=ROOT)
+    parser.add_argument('--output', type=Path, help='Default: outputs/run_reports/run_report_<UTC>.zip')
+    args = parser.parse_args(argv)
+    output = args.output or Path('outputs/run_reports') / ('run_report_' + datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f') + '.zip')
+    print(json.dumps(collect(args.project_root, output), ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
