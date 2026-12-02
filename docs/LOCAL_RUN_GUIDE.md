@@ -206,3 +206,9 @@ INSTALL_GEO_DEPENDENCIES = True
 Выполни Run All. Полный validation, разложения по ракурсам/стилям, accuracy controls и appearance shifts сравнивают кандидатов на одних и тех же случаях. Затем строятся внешние сравнения и Unity exports. **Активная selection основного workflow не меняется**; study хранит отдельные receipts и результаты. Test в 07 не используется. Подробности loss и ограничений: [UNET_REFINEMENT.md](UNET_REFINEMENT.md).
 
 Последняя ячейка создаёт локальный ZIP; по умолчанию `INCLUDE_VISUALS_IN_REPORT=True`, поэтому в него входят копии внешних RGB и численные предсказания в установленных пределах. Сохрани notebook с outputs и пришли этот ZIP, выполненный 07 и короткое описание, какие формы на внешних референсах сохранились или потерялись. При ошибке нужен первый traceback и соответствующий этап study. Без парной эталонной heightmap внешним картинкам не приписывается RMSE, а красивое preview не считается доказательством точности.
+
+## Следующая итерация после готового07
+
+Открой `notebooks/08_geometry_and_detail.ipynb` в существующем kernel и выполни Run All. Default `PROFILE=None` читает прежний профиль; повторять00–07 не требуется. Preflight проверит Torch и cached DINO до CPU-рендера. Pilot создаёт два300-геометрических корпуса и независимый benchmark, затем пять UNet:64/64/128/128/256. Бюджет30эпох; работа может занимать часы. Варианты/размер корпуса меняются в ячейке параметров до запуска.
+
+Старый baseline/selection сохраняются. Для отчёта используется `python scripts/collect_run_report.py --geometry-detail --include-visuals`, также вызываемый последней ячейкой. При прерванной оценке меняй `EVALUATION_ATTEMPT`; при прерванном reference export — `REFERENCE_ATTEMPT`. Checkpoints совместимых завершённых arms переиспользуются. Пришли новый ZIP, сохранённый08 и характерные внешние сравнения. Точные настройки и ограничения: [UNET_GEOMETRY_DETAIL.md](UNET_GEOMETRY_DETAIL.md).

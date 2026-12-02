@@ -115,7 +115,8 @@ def _ground_colors(height, extent, points, style, seed):
 
 def render_heightfield(height_m: np.ndarray, extent_m: float, camera: dict, *,
                        style: str = "natural", seed: int = 0,
-                       water_level_m: float | None = None) -> dict[str, np.ndarray]:
+                       water_level_m: float | None = None,
+                       visibility_candidates_only: bool = False) -> dict[str, np.ndarray]:
     """Render RGB plus independent ground/scene depth and exact-node visibility.
 
     The scalar water plane is opaque and extends beyond the bounded terrain.
@@ -168,10 +169,66 @@ def render_heightfield(height_m: np.ndarray, extent_m: float, camera: dict, *,
     in_frame = ((uv[..., 0] >= 0) & (uv[..., 0] <= w-1) &
                 (uv[..., 1] >= 0) & (uv[..., 1] <= h-1) & (node_z > near) & (node_z < far))
     node_rays = (nodes-origin)/np.where(node_z != 0, node_z, 1)[..., None]
-    first_depth = _intersect(height, extent_m, origin, node_rays, near, far)
+    if visibility_candidates_only:
+        # A water-covered/out-of-frame node is definitively invisible. Avoid
+        # its redundant raycast while retaining all optical ground depths.
+        candidates = in_frame & ~map_water
+        first_depth = np.full(height.shape, np.nan, dtype=np.float32)
+        first_depth[candidates] = _intersect(height, extent_m, origin, node_rays[candidates], near, far)
+    else:
+        first_depth = _intersect(height, extent_m, origin, node_rays, near, far)
     tolerance = max(1e-3, extent_m/(height.shape[0]-1)*.02)
     visible = in_frame & np.isfinite(first_depth) & (np.abs(first_depth-node_z) <= tolerance) & ~map_water
     return {"rgb": np.rint(np.clip(rgb, 0, 1)*255).astype(np.uint8),
             "terrain_depth": depth, "scene_depth": scene_depth,
             "visible_mask": visible, "water_mask": map_water,
             "image_water_mask": image_water, "image_ground_mask": image_ground}
+
+
+def render_heightfield_styles(height_m, extent_m, camera, *, style_seeds, water_level_m=None):
+    """Render one geometric view once, then recolour its appearance variants.
+
+    This explicit opt-in path leaves the legacy renderer unchanged. Depth,
+    node visibility and opaque-water labels are shared only within this call,
+    whose camera and terrain are fixed. No persisted or externally supplied
+    geometry cache can accidentally be applied to another heightfield.
+    """
+    style_seeds = dict(style_seeds)
+    if not style_seeds or any(style not in STYLES for style in style_seeds):
+        raise ValueError(f"style_seeds must map supported styles {STYLES} to seeds")
+    first_style = next(iter(style_seeds))
+    first = render_heightfield(height_m, extent_m, camera, style=first_style,
+                               seed=style_seeds[first_style], water_level_m=water_level_m,
+                               visibility_candidates_only=True)
+    results = {first_style: first}
+    if len(style_seeds) == 1:
+        return results
+    height = np.asarray(height_m, dtype=np.float64)
+    origin, rays = pixel_rays(camera)
+    depth = first["terrain_depth"]
+    hit = np.isfinite(depth)
+    points = origin+rays*np.where(hit, depth, 0)[..., None]
+    points[..., 0] = np.clip(points[..., 0], -extent_m/2, extent_m/2)
+    points[..., 2] = np.clip(points[..., 2], -extent_m/2, extent_m/2)
+    h, w = depth.shape
+    vertical = np.linspace(0, 1, h)[:, None, None]
+    top, bottom = np.array([.33, .56, .78]), np.array([.74, .83, .87])
+    sky = top[None, None, :]*(1-vertical)+bottom[None, None, :]*vertical
+    for style, seed in style_seeds.items():
+        if style == first_style:
+            continue
+        rgb = np.broadcast_to(sky, (h, w, 3)).copy()
+        ground_rgb = _ground_colors(height, extent_m, points, style, seed)
+        rgb[hit] = ground_rgb[hit]
+        if water_level_m is not None:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                water_t = (water_level_m-origin[1])/rays[..., 1]
+            image_water = first["image_water_mask"]
+            water_pos = origin+rays*np.where(image_water, water_t, 0)[..., None]
+            water_color = np.array([.10, .30, .39]) if style == "natural" else np.array([.14, .49, .68])
+            if style == "clay":
+                water_color = np.array([.30, .40, .46])
+            shimmer = .025*np.sin(water_pos[..., 0]*.018+water_pos[..., 2]*.011)
+            rgb[image_water] = np.clip(water_color+shimmer[image_water, None], 0, 1)
+        results[style] = {**first, "rgb": np.rint(np.clip(rgb, 0, 1)*255).astype(np.uint8)}
+    return results

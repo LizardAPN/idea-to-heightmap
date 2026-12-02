@@ -79,3 +79,11 @@
 Evaluation/generation IDs строятся из содержательных параметров и SHA файлов. Перенос ROOT не создаёт другой эксперимент. Два набора с разными данными или checkpoint bytes не переиспользуют результат только потому, что каталог называется одинаково.
 
 Ни реестр этапов, ни управление состоянием не требуют Torch. Это позволяет проверять переносы, splits, параметры и целостность до запуска GPU-обучения. Фактический статус численных проверок: [IMAGE_VALIDATION.md](IMAGE_VALIDATION.md). Исторический master CI с 119 RGB/39 DEM тестами и семью kernels относится к версии до UNet-refinement и не доказывает проверку нового восьмого этапа.
+
+## Отдельное исследование геометрии и детализации (08)
+
+`geometry_detail_study.py` связывает `terrain_shapes.py`/`synthetic.py` → `multires.py` → существующее UNet training → `geometry_benchmark.py` → `references.py`. Notebook остаётся тонким последовательным интерфейсом. `coast_metrics.py` задаёт физические метрики суши/воды; `detail_losses.py` — явно включаемую supervised-абляцию.
+
+Сначала создаются native masters256 с независимыми train/benchmark seeds. Производные64/128 сохраняют RGB/камеры/terrain groups. Обучение использует собственную train-нормализацию каждого корпуса; общий benchmark хранит физическую truth и проверяет отсутствие пересечения с TRAIN. Старый `evaluate_experiment` сохраняет строгую проверку training fingerprint.
+
+У исследования отдельные data ID, study ID, training receipts и попытки evaluation/reference. `runs/geometry_detail/latest.json` служит указателем для коллектора; `runs/image_workflow.json`, исходные данные и selected checkpoint не переписываются. Исторический baseline включается как descriptive reference с другим бюджетом. Подробности, матрица и контракты: [UNET_GEOMETRY_DETAIL.md](UNET_GEOMETRY_DETAIL.md).

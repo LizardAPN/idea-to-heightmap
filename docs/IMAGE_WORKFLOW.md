@@ -170,3 +170,7 @@ Study хранит свои checkpoints, receipts, таблицы, prediction NP
 CLI `python scripts/image_pipeline.py status` показывает готовность основного workflow без загрузки модели; готовность отдельного study 07 описывается его receipts. Формат/синтаксис восьми notebooks и режим kernel execution проверяются `scripts/validate_image_notebooks.py`. Его `--execute` требует smoke/procedural/numpy defaults, выключает установку и model downloads только в копиях и использует уже подготовленное окружение. Факт выполнения нового маршрута и ограничения зафиксированы в IMAGE_VALIDATION; исторические семь kernels прежнего master не являются проверкой нового 07.
 
 Heightmap не описывает навесы, внутренние пещеры, игровые объекты, лес или воду. Независимые карты также не образуют бесшовные тайлы автоматически. Подтверждённые проверки текущей версии перечислены отдельно в [IMAGE_VALIDATION.md](IMAGE_VALIDATION.md).
+
+## 08 — формы островов и разрешение UNet
+
+После готового07 открой [08_geometry_and_detail.ipynb](../notebooks/08_geometry_and_detail.ipynb). Он наследует профиль и offline DINO-пути, создаёт отдельные корпуса и последовательно проверяет новый генератор, цели128/256 и токены16×16. Основные пять arms используют appearance и consistency=0. Сравнение идёт на общих замороженных validation RGB/physical heights; прежний validation — отдельный regression suite. Для публикации результата достаточно собрать `--geometry-detail --include-visuals` и сохранить08 с выводами. Полный протокол: [UNET_GEOMETRY_DETAIL.md](UNET_GEOMETRY_DETAIL.md).

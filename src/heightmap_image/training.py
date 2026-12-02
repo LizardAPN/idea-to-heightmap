@@ -26,6 +26,7 @@ from heightmap_ml.system import rng_state, restore_rng, save_checkpoint
 from . import CHECKPOINT_SCHEMA
 from .config import config_fingerprint, save_config, validate_config
 from .data import ImageTerrainDataset, dataset_fingerprint
+from .detail_losses import masked_multiscale_l1, physical_normal_loss
 from .models import build_system
 
 
@@ -169,6 +170,12 @@ def _loss(system, schedule, batch, config, normalization, device, phase, trainin
         loss = (masked_l1(prediction, height, valid)
                 + config["training"]["gradient_weight"] * physical_gradient_loss(
                     prediction, height, valid, extent, normalization["std_m"]))
+        if config["training"].get("multiscale_weight", 0.):
+            loss = loss + config["training"]["multiscale_weight"] * masked_multiscale_l1(
+                prediction, height, valid, factors=config["training"].get("multiscale_factors", (2, 4)))
+        if config["training"].get("normal_weight", 0.):
+            loss = loss + config["training"]["normal_weight"] * physical_normal_loss(
+                prediction, height, valid, extent, normalization["std_m"])
         if paired_condition is not None:
             paired_prediction = system.regress(paired_condition, tuple(height.shape[-2:]))
             loss = loss + style_weight * _style_consistency(prediction, paired_prediction, paired_eligible)
@@ -279,7 +286,10 @@ def train_experiment(config, *, resume=False, stop_after_epochs=None):
     write_json(output / "environment.json", {"python": platform.python_version(), "torch": str(torch.__version__),
               "numpy": np.__version__, "device": str(device), "cuda": torch.version.cuda,
               "gpu": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
-              "profile": config["profile"], "quality_benchmark": config["profile"] != "smoke"})
+              "profile": config["profile"], "quality_benchmark": config["profile"] != "smoke",
+              "telemetry": {"schema_version": 1,
+                            "epoch_seconds_scope": "training and validation, synchronized on CUDA, before checkpoint writes",
+                            "cuda_memory_scope": "per-epoch PyTorch allocated/reserved peaks, includes current model state; not total device use"}})
     schedule = DiffusionSchedule(config["diffusion"]["timesteps"], config["diffusion"]["schedule"]).to(device)
     options = config["training"]
     amp = options["amp"] and device.type == "cuda"
@@ -333,7 +343,11 @@ def train_experiment(config, *, resume=False, stop_after_epochs=None):
         if start and not best_path.exists():
             raise FileNotFoundError("Resume needs the complete run directory, including its best checkpoint")
         for epoch in range(start, epochs):
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+                torch.cuda.reset_peak_memory_stats(device)
             started = time.perf_counter()
+            steps_at_start = total_steps
             active.train()
             if phase == "train" and system.vae is not None:
                 system.vae.eval()
@@ -390,10 +404,15 @@ def train_experiment(config, *, resume=False, stop_after_epochs=None):
             validation_loss = val_total / val_count
             improved = validation_loss < best
             best, bad = (validation_loss, 0) if improved else (best, bad + 1)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
             row = {"phase": phase, "epoch": epoch + 1, "global_step": total_steps,
                    "train_loss": total / count, "val_loss": validation_loss,
                    "lr": optimizer.param_groups[0]["lr"], "seconds": time.perf_counter() - started,
-                   "train_samples": count, "val_samples": val_count}
+                   "train_samples": count, "val_samples": val_count,
+                   "optimizer_steps": total_steps - steps_at_start,
+                   "cuda_peak_allocated_bytes": int(torch.cuda.max_memory_allocated(device)) if device.type == "cuda" else None,
+                   "cuda_peak_reserved_bytes": int(torch.cuda.max_memory_reserved(device)) if device.type == "cuda" else None}
             history.append(row)
             scheduler.step()
             phase_done = epoch + 1 == epochs or bad >= options["early_stopping_patience"]
@@ -403,6 +422,13 @@ def train_experiment(config, *, resume=False, stop_after_epochs=None):
                       "last_checkpoint": str(last), "phase": phase, "epoch": epoch+1, "completed": completed,
                       "global_step": total_steps, "data_fingerprint": fingerprint,
                       "config_fingerprint": config_fingerprint(config), "best_phase_val_loss": best,
+                      "resources": {"logged_epoch_seconds": sum(float(h["seconds"]) for h in history),
+                                    "cuda_epochs_measured": sum(h.get("cuda_peak_allocated_bytes") is not None for h in history),
+                                    "cuda_peak_allocated_bytes": max((h["cuda_peak_allocated_bytes"] for h in history
+                                                                        if h.get("cuda_peak_allocated_bytes") is not None), default=None),
+                                    "cuda_peak_reserved_bytes": max((h["cuda_peak_reserved_bytes"] for h in history
+                                                                       if h.get("cuda_peak_reserved_bytes") is not None), default=None),
+                                    "scope": "recorded training/validation epochs; excludes initialization/checkpoint writes; CUDA process allocator only"},
                       "note": "Smoke checks wiring only; compare families by evaluation.json, never training loss."}
             new_state = {"schema": CHECKPOINT_SCHEMA, "config": config, "config_fingerprint": config_fingerprint(config),
                          "data_fingerprint": fingerprint, "normalization": train.normalization,

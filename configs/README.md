@@ -22,3 +22,7 @@
 Не смешивайте prepared-наборы с разным resolution_m или vertical_datum. Изменение масштаба, split, raw-файлов или фильтров требует новой подготовки и новой train-нормализации. `vertical_datum` берётся из метаданных экспорта; значения NN2000:2018 и NN2000:2025 не взаимозаменяемы.
 
 Подробные команды: [TRAINING.md](../docs/TRAINING.md). Математика и значения коэффициентов: [ARCHITECTURES.md](../docs/ARCHITECTURES.md).
+
+## Последовательные UNet-абляции
+
+Этап08 получает конфиги через `plan_geometry_detail_study` и сохраняет каждый в `runs/geometry_detail/<profile>/<data_id>/<study_id>/models/<variant>/config.yaml`. Генератор планов фиксирует DINOv2-S и один decoder для64/128/256; прежний full YAML с DINOv2-B автоматически не используется. Источник параметров — ячейка настроек08 и явные profile defaults API. Детали: [UNET_GEOMETRY_DETAIL.md](../docs/UNET_GEOMETRY_DETAIL.md).

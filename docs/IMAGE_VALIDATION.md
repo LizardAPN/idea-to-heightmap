@@ -1,5 +1,32 @@
 # Фактическая проверка последовательного RGB workflow
 
+## Geometry/detail, этап 08 — локальная проверка 2 декабря 2026
+
+Эта секция относится к новым островным формам/камерам, нативным картам 256 и производным 64/128, фиксированному benchmark, физическим метрикам берега, дополнительным losses, telemetry и notebook 08. Новые GPU-модели в среде подготовки не обучались; улучшение точности не заявлено.
+
+| Проверка | Фактический результат |
+|---|---|
+| `python scripts/test_image_pipeline.py --allow-missing-torch` | 234 теста: 197 выполнены успешно, 37 Torch-dependent пропущены из-за отсутствия PyTorch |
+| `python -m unittest discover -s tests -p test_collect_run_report.py -v` | 14/14 прошли, без пропусков |
+| `/usr/bin/python3 scripts/validate_image_notebooks.py` | nbformat и синтаксис всех 9 notebooks 00–08 прошли с уже установленным nbformat |
+| Геометрия/визуальный контроль | Галерея шести береговых типов и одинаковые RGB с целями разных разрешений построены и просмотрены; это исходные данные генератора |
+| `git diff --check` | Проходит |
+
+Новые проверки действительно создают корпуса и multires targets, сравнивают RGB/hashes, оценивают аналитические береговые границы в метрах, проверяют отсутствие train overlap, cache corruption, возобновление, физические координаты и collector. Один/два spawn-процесса дали одинаковый dataset fingerprint; ускоренный style-reuse путь сохранил legacy RGB/разметку и ранее зафиксированный fingerprint. Orchestration tests явно подменяют training/inference; это проверка соединения компонентов, а не численная проверка сети.
+
+Среди 37 пропусков есть тесты градиентов новых losses, настоящий forward/backward 128/256 и реальные end-to-end training/benchmark smoke. PyTorch не найден ни в основном Python 3.12, ни в уже установленном системном Python 3.13. `nbclient`/`ipykernel` тоже отсутствуют: новый notebook не выполнялся в настоящем Jupyter kernel. Зависимости и веса при подготовке не устанавливались. Новый GitHub CI для этой версии ещё не запускался; прежние успешные CI не закрывают этот пробел.
+
+В окружении проекта с объявленными зависимостями обязательные оставшиеся gates:
+
+```bash
+python scripts/test_image_pipeline.py
+python -m unittest discover -s tests -p test_collect_run_report.py -v
+python scripts/validate_image_notebooks.py --execute
+```
+
+CI workflow обновлён на все 9 этапов и сохраняет geometry/detail reports. Это конфигурация предстоящей проверки, не запись об уже пройденном CI. Полный протокол: [UNET_GEOMETRY_DETAIL.md](UNET_GEOMETRY_DETAIL.md).
+
+
 ## UNet refinement — локальная проверка 2 декабря 2026
 
 Этот раздел относится к новому этапу **07_refine_unet**, appearance augmentation, accuracy controls, внешним референсам и новым default-настройкам 04/05. Улучшение качества новых UNet здесь **не измерялось**: новые веса не обучены, пользовательские checkpoints не запускались.

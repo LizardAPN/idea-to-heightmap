@@ -1,5 +1,6 @@
 """Evidence bundles must stay bounded and exclude model/data/private files."""
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -35,8 +36,9 @@ class RunReportTests(unittest.TestCase):
         path.write_text(json.dumps(data) if not isinstance(data, str) else data, encoding='utf-8')
         return path
 
-    def read_bundle(self, output='outputs/report.zip', *, include_visuals=False):
-        summary = collector.collect(self.root, Path(output), include_visuals=include_visuals)
+    def read_bundle(self, output='outputs/report.zip', *, include_visuals=False, geometry_detail=False):
+        summary = collector.collect(self.root, Path(output), include_visuals=include_visuals,
+                                    geometry_detail=geometry_detail)
         with zipfile.ZipFile(summary['archive']) as archive:
             self.assertIsNone(archive.testzip())
             return {name: archive.read(name) for name in archive.namelist()}
@@ -127,6 +129,219 @@ class RunReportTests(unittest.TestCase):
         self.assertIn(self.run + '/evaluation/unet_evalid/val/prediction_0000.npz', visual)
         self.assertTrue(json.loads(visual['run_report.json'])['include_visuals'])
         self.assertFalse(any(name.endswith(('.raw', '.pt')) for name in visual))
+
+    def detail_scope(self):
+        pointer = {'schema_version': 1, 'protocol': 'unet-geometry-detail-v1',
+                   'profile': 'pilot', 'data_id': '1' * 16, 'study_id': '2' * 16}
+        self.put('runs/geometry_detail/latest.json', pointer)
+        suffix = 'pilot/' + pointer['data_id'] + '/' + pointer['study_id']
+        return pointer, {
+            'runs': 'runs/geometry_detail/' + suffix,
+            'reports': 'reports/geometry_detail/' + suffix,
+            'outputs': 'outputs/geometry_detail/' + suffix,
+            'data': 'data/processed/geometry_detail/pilot/' + pointer['data_id'],
+        }
+
+    def test_geometry_detail_collects_only_the_requested_study_and_data_identity(self):
+        pointer, scope = self.detail_scope()
+        expected = {
+            'runs/geometry_detail/latest.json': pointer,
+            scope['runs'] + '/plan.json': {'study_id': pointer['study_id']},
+            scope['runs'] + '/data.json': {'status': 'data_ready'},
+            scope['runs'] + '/study.json': {'status': 'training_complete'},
+            scope['runs'] + '/models/detail/config.yaml': 'family: unet\ndata:\n  height_size: 128\n',
+            scope['runs'] + '/models/detail/result.json': {'completed': True},
+            scope['runs'] + '/models/detail/history.json': [{'epoch': 1}],
+            scope['runs'] + '/models/detail/environment.json': {'device': 'cuda'},
+            scope['runs'] + '/benchmarks/new_geometry/benchmark.json': {'split': 'val'},
+            scope['runs'] + '/benchmarks/new_geometry/samples.jsonl': '{"sample_id":"held-out"}\n',
+            scope['reports'] + '/v1/evaluation/new_geometry/detail/evaluation.json': {'status': 'complete'},
+            scope['reports'] + '/v1/evaluation/new_geometry/detail/per_sample.csv': 'sample_id,rmse_m\na,1.0\n',
+            scope['data'] + '/geometry_master/dataset.json': {'status': 'complete'},
+            scope['data'] + '/geometry_master/normalization.json': {'split': 'train'},
+            scope['outputs'] + '/v1/comparison/reference_comparison.json': {'has_ground_truth': False},
+            scope['outputs'] + '/v1/comparison/review_template.json': {'review': None},
+            scope['outputs'] + '/v1/comparison/references/island/detail/unity.json': {'height_size': 129},
+        }
+        for relative, contents in expected.items():
+            self.put(relative, contents)
+        unwanted = {
+            self.run + '/result.json',
+            f'runs/unet_studies/smoke/{self.fingerprint[:12]}/old-study/study.json',
+            self.export + '/generation.json',
+            scope['runs'].replace('2' * 16, '3' * 16) + '/study.json',
+            scope['reports'].replace('2' * 16, '3' * 16) + '/old/evaluation.json',
+            scope['outputs'].replace('2' * 16, '3' * 16) + '/old/reference_comparison.json',
+            scope['data'].replace('1' * 16, '4' * 16) + '/geometry_master/dataset.json',
+            scope['runs'].replace('/pilot/', '/full/') + '/study.json',
+        }
+        for relative in unwanted:
+            self.put(relative, {'scope': 'UNRELATED_STUDY_MUST_NOT_APPEAR'})
+        default = self.read_bundle('outputs/default_scope.zip')
+        self.assertNotIn(scope['runs'] + '/study.json', default)
+        bundle = self.read_bundle('outputs/detail_scope.zip', geometry_detail=True)
+        self.assertTrue(set(expected).issubset(bundle), set(expected) - set(bundle))
+        self.assertTrue(unwanted.isdisjoint(bundle), unwanted & set(bundle))
+        self.assertFalse(any(b'UNRELATED_STUDY_MUST_NOT_APPEAR' in data for data in bundle.values()))
+
+    def test_geometry_visuals_are_opt_in_and_never_include_weights_raw_or_source_arrays(self):
+        _, scope = self.detail_scope()
+        metadata = scope['reports'] + '/v1/evaluation.json'
+        self.put(metadata, {'status': 'complete'})
+        visuals = {
+            scope['reports'] + '/v1/new_geometry/detail/prediction_0000.npz',
+            scope['reports'] + '/v1/comparison/metrics.png',
+            scope['outputs'] + '/v1/comparison/references/island/reference.png',
+            scope['outputs'] + '/v1/comparison/references/island/comparison.png',
+            scope['outputs'] + '/v1/comparison/references/island/detail/model_input.png',
+        }
+        excluded = {
+            scope['runs'] + '/models/detail/checkpoints/best.pt',
+            scope['runs'] + '/models/detail/checkpoints/last.safetensors',
+            scope['data'] + '/geometry_master/terrains/source.npz',
+            scope['data'] + '/geometry_master/images/private.png',
+            scope['outputs'] + '/v1/comparison/references/island/original.jpg',
+            scope['outputs'] + '/v1/comparison/references/island/detail/height_m.npy',
+            scope['outputs'] + '/v1/comparison/references/island/detail/heightmap.raw',
+        }
+        for relative in visuals:
+            self.put(relative, 'bounded evidence image or prediction array')
+        for relative in excluded:
+            self.put(relative, 'PRIVATE_OR_LARGE_PAYLOAD')
+        default = self.read_bundle('outputs/detail_metadata.zip', geometry_detail=True)
+        self.assertIn(metadata, default)
+        self.assertTrue(visuals.isdisjoint(default))
+        visual = self.read_bundle('outputs/detail_visuals.zip', geometry_detail=True, include_visuals=True)
+        self.assertTrue(visuals.issubset(visual), visuals - set(visual))
+        self.assertTrue(excluded.isdisjoint(visual))
+        self.assertFalse(any(b'PRIVATE_OR_LARGE_PAYLOAD' in data for data in visual.values()))
+
+    def test_missing_or_invalid_geometry_pointer_fails_closed_without_old_scope_fallback(self):
+        self.put(self.run + '/result.json', {'value': 'OLD_SCOPE_PRIVATE'})
+        missing = self.read_bundle('outputs/no_detail_pointer.zip', geometry_detail=True)
+        missing_manifest = json.loads(missing['run_report.json'])
+        self.assertEqual(missing_manifest['runtime'], {'test_fixture': True})
+        self.assertNotIn(self.run + '/result.json', missing)
+        pointer, scope = self.detail_scope()
+        self.put(scope['runs'] + '/study.json', {'value': 'SELECTED_STUDY_PRIVATE'})
+        mutations = [
+            {'data_id': '../outside'}, {'study_id': '2' * 15}, {'data_id': 'A' * 16},
+            {'data_id': 123}, {'profile': '../../outside'}, {'schema_version': 99},
+            {'protocol': 'another-study-protocol'},
+        ]
+        for index, update in enumerate(mutations):
+            with self.subTest(update=update):
+                self.put('runs/geometry_detail/latest.json', {**pointer, **update})
+                bundle = self.read_bundle(f'outputs/bad_detail_pointer_{index}.zip', geometry_detail=True,
+                                          include_visuals=True)
+                report = json.loads(bundle['run_report.json'])
+                self.assertEqual(report['runtime'], {'test_fixture': True})
+                self.assertNotIn(scope['runs'] + '/study.json', bundle)
+                self.assertNotIn(self.run + '/result.json', bundle)
+                self.assertFalse(any(b'_SCOPE_PRIVATE' in data or b'SELECTED_STUDY_PRIVATE' in data
+                                     for data in bundle.values()))
+                self.assertLessEqual(len(report['files']), collector.MAX_FILES)
+        self.put('runs/geometry_detail/latest.json', '{broken')
+        bundle = self.read_bundle('outputs/broken_detail_pointer.zip', geometry_detail=True)
+        self.assertNotIn(scope['runs'] + '/study.json', bundle)
+
+    def test_geometry_pointer_and_nested_artifact_symlinks_are_not_followed(self):
+        pointer, scope = self.detail_scope()
+        good = scope['runs'] + '/study.json'
+        self.put(good, {'status': 'training_complete'})
+        with tempfile.TemporaryDirectory() as outside:
+            external = Path(outside)
+            (external / 'result.json').write_text('{"private":"SYMLINK_OUTSIDE_SECRET"}')
+            linked_result = self.root / scope['runs'] / 'models/detail/result.json'
+            linked_result.parent.mkdir(parents=True)
+            linked_result.symlink_to(external / 'result.json')
+            linked_directory = self.root / scope['runs'] / 'models/directory_link'
+            linked_directory.symlink_to(external, target_is_directory=True)
+            inside_payload = self.put('private/inside_result.json', {'private': 'SYMLINK_INSIDE_SECRET'})
+            inside_link = self.root / scope['runs'] / 'models/inside_link/result.json'
+            inside_link.parent.mkdir(parents=True)
+            inside_link.symlink_to(inside_payload)
+            image_link = self.root / scope['outputs'] / 'v1/comparison/references/island/comparison.png'
+            image_link.parent.mkdir(parents=True)
+            image_link.symlink_to(external / 'result.json')
+            bundle = self.read_bundle('outputs/detail_symlinks.zip', geometry_detail=True, include_visuals=True)
+            self.assertIn(good, bundle)
+            self.assertNotIn(linked_result.relative_to(self.root).as_posix(), bundle)
+            self.assertNotIn(inside_link.relative_to(self.root).as_posix(), bundle)
+            self.assertNotIn(image_link.relative_to(self.root).as_posix(), bundle)
+            self.assertFalse(any(b'SYMLINK_' in data for data in bundle.values()))
+
+            # A valid pointer reached through a symlink still cannot authorize a scope.
+            external_pointer = external / 'latest.json'
+            external_pointer.write_text(json.dumps(pointer))
+            latest = self.root / 'runs/geometry_detail/latest.json'
+            latest.unlink()
+            latest.symlink_to(external_pointer)
+            invalid = self.read_bundle('outputs/detail_pointer_symlink.zip', geometry_detail=True)
+            self.assertNotIn(good, invalid)
+            self.assertNotIn('runs/geometry_detail/latest.json', invalid)
+
+    def test_geometry_numeric_metadata_precedes_visuals_under_file_count_limit(self):
+        _, scope = self.detail_scope()
+        numerical = {
+            scope['runs'] + '/study.json': {'status': 'training_complete'},
+            scope['runs'] + '/models/tokens/result.json': {'completed': True},
+            scope['reports'] + '/zz_numeric/evaluation.json': {'status': 'complete'},
+            scope['reports'] + '/zz_numeric/per_sample.csv': 'sample_id,rmse_m\na,1\n',
+        }
+        for relative, content in numerical.items():
+            self.put(relative, content)
+        for index in range(30):
+            self.put(scope['outputs'] + f'/v1/cmp/references/island{index:03d}/comparison.png', 'visual')
+            self.put(scope['reports'] + f'/aa_visuals/plot_{index:03d}.png', 'visual')
+        with patch.object(collector, 'MAX_FILES', 10):
+            bundle = self.read_bundle('outputs/detail_count_limit.zip', geometry_detail=True, include_visuals=True)
+        self.assertTrue(set(numerical).issubset(bundle), set(numerical) - set(bundle))
+        report = json.loads(bundle['run_report.json'])
+        self.assertLessEqual(len(report['files']), 10)
+        self.assertTrue(any(item['reason'] == 'size/count limit' for item in report['skipped']))
+
+    def test_geometry_sample_jsonl_redacts_secrets_and_project_paths(self):
+        _, scope = self.detail_scope()
+        relative = scope['runs'] + '/benchmarks/new_geometry/samples.jsonl'
+        self.put(relative, json.dumps({'sample_id': 'one', 'api_key': 'JSONL_SECRET_VALUE',
+                                     'source_path': str(self.root / 'data/source.tif')}) + '\n')
+        bundle = self.read_bundle('outputs/detail_jsonl.zip', geometry_detail=True)
+        self.assertIn(relative, bundle)
+        record = json.loads(bundle[relative].decode().strip())
+        self.assertEqual(record['api_key'], '[REDACTED]')
+        self.assertEqual(record['source_path'], '${PROJECT_ROOT}/data/source.tif')
+        self.assertFalse(any(b'JSONL_SECRET_VALUE' in data for data in bundle.values()))
+
+    def test_geometry_pointer_metadata_is_redacted_in_manifest_and_pointer_copy(self):
+        pointer, _ = self.detail_scope()
+        pointer.update(api_key='POINTER_SECRET_VALUE', nested={'access_token': 'POINTER_SECRET_VALUE'},
+                       source_path=str(self.root / 'data/source.tif'))
+        self.put('runs/geometry_detail/latest.json', pointer)
+        bundle = self.read_bundle('outputs/detail_pointer_redaction.zip', geometry_detail=True)
+        self.assertFalse(any(b'POINTER_SECRET_VALUE' in data for data in bundle.values()))
+        self.assertNotIn(str(self.root).encode(), bundle['run_report.json'])
+
+    def test_geometry_detail_cli_selects_scope_and_opt_in_visuals(self):
+        _, scope = self.detail_scope()
+        report_path = scope['runs'] + '/study.json'
+        image_path = scope['outputs'] + '/v1/comparison/references/island/comparison.png'
+        self.put(report_path, {'status': 'training_complete'})
+        self.put(image_path, 'review image')
+        output = self.root / 'outputs/detail_cli.zip'
+        with patch('sys.stdout', new_callable=io.StringIO) as captured:
+            exit_code = collector.main(['--project-root', str(self.root), '--output', str(output),
+                                        '--geometry-detail', '--include-visuals'])
+        self.assertEqual(exit_code, 0)
+        printed = json.loads(captured.getvalue())
+        self.assertEqual(printed['archive'], str(output))
+        with zipfile.ZipFile(output) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertIn(report_path, archive.namelist())
+            self.assertIn(image_path, archive.namelist())
+            manifest = json.loads(archive.read('run_report.json'))
+            self.assertEqual(manifest['scope'], 'geometry_detail')
+            self.assertTrue(manifest['include_visuals'])
 
 
 if __name__ == '__main__':

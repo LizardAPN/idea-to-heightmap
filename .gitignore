@@ -91,6 +91,7 @@ uv.lock
 /reports/image_geometry/
 /reports/sequential_notebooks/
 /reports/unet_studies/
+/reports/geometry_detail/
 /unity/TerrainDataset/Library/
 /unity/TerrainDataset/Temp/
 /unity/TerrainDataset/Logs/
