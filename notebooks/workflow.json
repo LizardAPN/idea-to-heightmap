@@ -73,6 +73,15 @@
       "requires": ["train_models", "evaluate_models"],
       "inputs": "Готовый UNet baseline, прежний корпус и пользовательские RGB",
       "outputs": "Два контролируемых UNet-эксперимента, полный val, controls и сравнение референсов"
+    },
+    {
+      "id": "geometry_detail",
+      "order": 8,
+      "path": "08_geometry_and_detail.ipynb",
+      "title": "UNet: геометрия островов и детализация",
+      "requires": ["environment"],
+      "inputs": "Окружение, профиль и при наличии прежний baseline/validation",
+      "outputs": "Новые корпуса, карты64/128/256, общий геометрический benchmark и внешние референсы"
     }
   ],
   "additional_tracks": [

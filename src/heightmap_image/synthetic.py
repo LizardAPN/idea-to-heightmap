@@ -10,9 +10,11 @@ plane in this first generator.
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import json
 import math
+import multiprocessing
 import os
 from pathlib import Path
 
@@ -21,11 +23,15 @@ from PIL import Image
 from scipy.ndimage import gaussian_filter, map_coordinates
 
 from .data import audit_dataset, sha256_file
-from .geometry import CONVENTION, make_camera
-from .rendering import STYLES, render_heightfield
+from .geometry import CONVENTION, grid_world, make_camera, project_points
+from .rendering import STYLES, render_heightfield, render_heightfield_styles
+from .terrain_shapes import (GEOMETRY_RECIPE, LAYOUTS, descriptor_sha256,
+                             height_from_descriptor, island_descriptor)
 
 GENERATOR_VERSION = "perspective-pairs-v1"
 FAMILIES = ("island", "lake_cliffs", "ridges", "canyon", "plateau")
+GEOMETRY_RECIPES = ("legacy", GEOMETRY_RECIPE)
+CAMERA_RECIPES = ("legacy", "overview_v2")
 
 
 def _digest(value) -> str:
@@ -112,7 +118,7 @@ def procedural_heightmap(size=64, *, seed=42, extent_m=1024., family="island") -
     return height.astype(np.float32)
 
 
-def _procedural_terrains(count, size, seed, extent):
+def _procedural_terrains(count, size, seed, extent, *, geometry_recipe="legacy", split_counts=None):
     if count == 0:
         return []
     if count < 3:
@@ -123,17 +129,82 @@ def _procedural_terrains(count, size, seed, extent):
     assignments = {int(i): "train" for i in order}
     assignments.update({int(i): "val" for i in order[:holdout]})
     assignments.update({int(i): "test" for i in order[holdout:2*holdout]})
+    if split_counts is not None:
+        val_end, test_end = split_counts["val"], split_counts["val"]+split_counts["test"]
+        assignments = {int(i): "train" for i in order}
+        assignments.update({int(i): "val" for i in order[:val_end]})
+        assignments.update({int(i): "test" for i in order[val_end:test_end]})
     result = []
     for index in range(count):
         terrain_seed = int(np.random.SeedSequence([seed, index, 1701]).generate_state(1)[0])
         family = FAMILIES[index % len(FAMILIES)]
-        height = procedural_heightmap(size, seed=terrain_seed, extent_m=extent, family=family)
-        terrain_id = f"procedural_{seed}_{index:06d}"
+        if geometry_recipe == "legacy":
+            height = procedural_heightmap(size, seed=terrain_seed, extent_m=extent, family=family)
+            terrain_id = f"procedural_{seed}_{index:06d}"
+            extra_source = {}
+        else:
+            layout = LAYOUTS[index % len(LAYOUTS)]
+            descriptor = island_descriptor(seed=terrain_seed, family=family, layout=layout)
+            height = height_from_descriptor(descriptor, size, extent_m=extent)
+            terrain_id = f"procedural_{GEOMETRY_RECIPE}_{seed}_{index:06d}"
+            extra_source = {"geometry_recipe": geometry_recipe, "layout": layout,
+                            "geometry_descriptor_sha256": descriptor_sha256(descriptor),
+                            "geometry_descriptor": descriptor}
         result.append({"terrain_id": terrain_id, "group_id": terrain_id, "split": assignments[index],
                        "height_m": height, "valid_mask": np.ones_like(height, dtype=bool),
                        "water_level_m": 0., "source": {"kind": "procedural", "family": family,
-                       "seed": terrain_seed, "license": "project-generated", "vertical_reference": "known_water_level_zero"}})
+                       "seed": terrain_seed, "license": "project-generated", "vertical_reference": "known_water_level_zero",
+                       **extra_source}})
     return result
+
+
+def _overview_camera(height, extent_m, image_size, rng, view):
+    """Known generation camera; the learner still receives RGB and extent only."""
+    bands = (("low", 25., 45.), ("mid", 45., 65.), ("high", 67., 85.))
+    band, lower, upper = bands[view % len(bands)]
+    elevation = float(rng.uniform(lower, upper))
+    fov = float(rng.uniform(44., 58.))
+    target = float(np.quantile(height[height >= 0], .40)) if np.any(height >= 0) else 0.
+    nodes = grid_world(height, extent_m)[height >= 0]
+    # Fit the visible island's bounds rather than silently cropping a tall
+    # plateau. A scalar distance is part of generation, never model input.
+    distance = 1.25
+    for _ in range(14):
+        camera = make_camera(extent_m, image_size, elevation_deg=elevation,
+                             distance_factor=distance, fov_deg=fov, target_height_m=target)
+        uv, depth = project_points(nodes, camera)
+        margin = .035 * image_size
+        if len(nodes) and np.all(depth > camera["near_m"]) and np.all(uv >= margin) and np.all(uv <= image_size-1-margin):
+            break
+        distance *= 1.09
+    else:
+        raise ValueError("Could not fit island into the overview camera")
+    camera.update(camera_recipe="overview_v2", view_band=band, distance_factor=float(distance))
+    return camera
+
+
+def _generation_view(terrain, view, seed, extent_m, image_size, camera_recipe):
+    rotation = view % 4
+    height = np.ascontiguousarray(np.rot90(terrain["height_m"], rotation))
+    valid = np.ascontiguousarray(np.rot90(terrain["valid_mask"], rotation))
+    rng = np.random.default_rng(int.from_bytes(hashlib.sha256(f"{seed}:{terrain['terrain_id']}:{view}".encode()).digest()[:8], "little"))
+    if camera_recipe == "legacy":
+        camera = make_camera(extent_m, image_size, elevation_deg=float(rng.uniform(25, 52)),
+            distance_factor=float(rng.uniform(1.45, 1.9)), fov_deg=float(rng.uniform(42, 56)),
+            target_height_m=float(np.median(height)+.15*(np.max(height)-np.min(height))))
+    else:
+        camera = _overview_camera(height, extent_m, image_size, rng, view)
+    camera["source_yaw_quadrants"] = rotation
+    return height, valid, camera
+
+
+def _render_view_worker(height, extent, camera, style_seeds, water_level, reuse_geometry):
+    """Importable spawn-worker entry point; all file commits stay in the parent."""
+    if reuse_geometry:
+        return render_heightfield_styles(height, extent, camera, style_seeds=style_seeds,
+                                          water_level_m=water_level)
+    return {style: render_heightfield(height, extent, camera, style=style, seed=seed,
+                                      water_level_m=water_level) for style, seed in style_seeds.items()}
 
 
 def _import_dem_terrains(processed_dir, size, extent, maximum):
@@ -214,7 +285,9 @@ def _fit_normalization(terrains):
 
 def generate_dataset(output_dir, *, terrain_count=12, height_size=64, image_size=96,
                      views=4, styles=("natural", "toon", "clay"), seed=42, extent_m=1024.,
-                     processed_dir=None, max_dem_terrains=None) -> dict:
+                     processed_dir=None, max_dem_terrains=None,
+                     geometry_recipe="legacy", camera_recipe="legacy", progress_callback=None,
+                     reuse_style_geometry=False, split_counts=None, render_workers=1) -> dict:
     """Create independent geometry splits, then render their cameras/styles.
 
     Existing completed data is verified and reused only for the same recipe.
@@ -226,7 +299,26 @@ def generate_dataset(output_dir, *, terrain_count=12, height_size=64, image_size
     additionally imported when ``processed_dir`` is supplied; set count=0 for
     a DEM-only corpus. Camera yaw is absorbed into target rot90, so all output
     targets use camera-bottom coordinates. View counts >4 vary elevation/FOV.
+    Versioned optional geometry/camera recipes do not change legacy fingerprints.
+    ``reuse_style_geometry=True`` also enables exact geometric reuse for legacy
+    recipes. It changes execution cost only, never the generated dataset bytes.
+    ``render_workers`` uses at most four spawn processes and buffers one terrain
+    at a time, committing views in deterministic order. Explicit ``split_counts``
+    counts procedural geometries and is part of the generation fingerprint.
     """
+    if geometry_recipe not in GEOMETRY_RECIPES or camera_recipe not in CAMERA_RECIPES:
+        raise ValueError(f"geometry_recipe must be {GEOMETRY_RECIPES}; camera_recipe must be {CAMERA_RECIPES}")
+    if progress_callback is not None and not callable(progress_callback):
+        raise ValueError("progress_callback must be callable or None")
+    if not isinstance(reuse_style_geometry, bool):
+        raise ValueError("reuse_style_geometry must be boolean")
+    if isinstance(render_workers, bool) or not isinstance(render_workers, int) or not 1 <= render_workers <= 4:
+        raise ValueError("render_workers must be an integer in [1,4]")
+    if split_counts is not None:
+        if (not isinstance(split_counts, dict) or set(split_counts) != {"train", "val", "test"}
+                or any(isinstance(v, bool) or not isinstance(v, int) or v < 1 for v in split_counts.values())
+                or sum(split_counts.values()) != terrain_count):
+            raise ValueError("split_counts must contain positive integer train/val/test counts summing to terrain_count")
     for name, value, minimum in (("terrain_count", terrain_count, 0), ("height_size", height_size, 8),
                                   ("image_size", image_size, 16), ("views", views, 1)):
         if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
@@ -251,16 +343,26 @@ def generate_dataset(output_dir, *, terrain_count=12, height_size=64, image_size
               "image_size": image_size, "views": views, "styles": list(styles), "seed": seed,
               "extent_m": float(extent_m), "processed_fingerprint": processed_fingerprint,
               "max_dem_terrains": max_dem_terrains}
+    if geometry_recipe != "legacy" or camera_recipe != "legacy":
+        config.update(geometry_recipe=geometry_recipe, camera_recipe=camera_recipe,
+                      style_geometry_reuse="within_view_v1")
+    if split_counts is not None:
+        config["split_counts"] = dict(split_counts)
     config_sha = _digest(config)
     root = Path(output_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     receipt_path = root/"dataset.json"
     if receipt_path.exists():
         previous = json.loads(receipt_path.read_text(encoding="utf-8"))
-        if previous.get("config_sha256") != config_sha:
+        if previous.get("config_sha256") != config_sha or previous.get("generation_config") != config:
             raise ValueError("Output directory contains another generation recipe; choose a new output_dir")
         if previous.get("status") == "complete":
-            return {**audit_dataset(root), "reused": True}
+            result = {**audit_dataset(root), "reused": True}
+            if progress_callback:
+                progress_callback({"phase": "generate", "reused": True,
+                    "completed_terrains": result["terrains"], "total_terrains": result["terrains"],
+                    "completed_samples": result["samples"], "total_samples": result["samples"]})
+            return result
     elif any(root.iterdir()):
         raise ValueError("Output directory is not empty and has no generation receipt")
     metadata = {"schema_version": 1, "status": "building", "generation_config": config,
@@ -268,7 +370,8 @@ def generate_dataset(output_dir, *, terrain_count=12, height_size=64, image_size
                 "height_orientation": "row0_north_camera_bottom", "grid": "node_centred",
                 "renderer": "cpu-heightfield-v1"}
     _write_json(receipt_path, metadata)
-    terrains = _procedural_terrains(terrain_count, height_size, seed, extent_m)
+    terrains = _procedural_terrains(terrain_count, height_size, seed, extent_m,
+                                  geometry_recipe=geometry_recipe, split_counts=split_counts)
     if processed_dir is not None:
         terrains += _import_dem_terrains(processed_dir, height_size, extent_m, max_dem_terrains)
     if {t["split"] for t in terrains} != {"train", "val", "test"}:
@@ -297,54 +400,76 @@ def generate_dataset(output_dir, *, terrain_count=12, height_size=64, image_size
         # Replace a possible partial final append with the verified prefix.
         progress_path.write_text("".join(json.dumps(r, sort_keys=True, allow_nan=False)+"\n" for r in done.values()), encoding="utf-8")
     records = []
-    for terrain in terrains:
-        terrain_id = terrain["terrain_id"]
-        for view in range(views):
-            rotation = view % 4
-            height = np.ascontiguousarray(np.rot90(terrain["height_m"], rotation))
-            valid = np.ascontiguousarray(np.rot90(terrain["valid_mask"], rotation))
-            rng = np.random.default_rng(int.from_bytes(hashlib.sha256(f"{seed}:{terrain_id}:{view}".encode()).digest()[:8], "little"))
-            camera = make_camera(extent_m, image_size, elevation_deg=float(rng.uniform(25, 52)),
-                                 distance_factor=float(rng.uniform(1.45, 1.9)), fov_deg=float(rng.uniform(42, 56)),
-                                 target_height_m=float(np.median(height)+.15*(np.max(height)-np.min(height))))
-            camera["source_yaw_quadrants"] = rotation
-            target_path = f"terrains/{terrain_id}_r{rotation}.npz"
-            map_water = height < terrain["water_level_m"] if terrain["water_level_m"] is not None else np.zeros_like(valid)
-            file = root/target_path
-            if file.exists():
-                with np.load(file, allow_pickle=False) as existing:
-                    if not np.array_equal(existing["height_m"], height) or not np.array_equal(existing["valid_mask"], valid):
-                        raise ValueError("Existing target geometry differs from deterministic generation")
-            else:
-                _write_npz(file, height_m=height, valid_mask=valid, water_mask=map_water)
-            target_sha = sha256_file(file)
-            for style in styles:
-                sample_id = f"{terrain_id}_v{view:03d}_{style}"
-                if sample_id in done:
-                    records.append(done[sample_id])
-                    continue
-                render_seed = int.from_bytes(hashlib.sha256(f"{seed}:{terrain_id}:{view}:{style}".encode()).digest()[:8], "little")
-                rendered = render_heightfield(height, extent_m, camera, style=style, seed=render_seed,
-                                               water_level_m=terrain["water_level_m"])
-                rgb_path, aux_path = f"images/{sample_id}.png", f"aux/{sample_id}.npz"
-                (root/"images").mkdir(exist_ok=True)
-                image_temp = root/(rgb_path+".tmp")
-                Image.fromarray(rendered["rgb"]).save(image_temp, format="PNG")
-                os.replace(image_temp, root/rgb_path)
-                _write_npz(root/aux_path, **{key: value for key, value in rendered.items() if key != "rgb"})
-                record = {"schema_version": 1, "sample_id": sample_id, "terrain_id": terrain_id,
-                          "group_id": terrain["group_id"], "split": terrain["split"], "style_id": style,
-                          "view_id": view, "rgb_path": rgb_path, "height_path": target_path, "aux_path": aux_path,
-                          "rgb_sha256": sha256_file(root/rgb_path), "height_sha256": target_sha,
-                          "aux_sha256": sha256_file(root/aux_path), "extent_m": float(extent_m),
-                          "spacing_m": float(extent_m)/(height_size-1), "height_size": height_size,
-                          "camera": camera, "source": terrain["source"], "renderer": "cpu-heightfield-v1",
-                          "water_level_m": terrain["water_level_m"], "target_rotation_quadrants": rotation}
-                with progress_path.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps(record, sort_keys=True, allow_nan=False)+"\n")
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                records.append(record)
+    reuse_geometry = reuse_style_geometry or geometry_recipe != "legacy" or camera_recipe != "legacy"
+    executor = (ProcessPoolExecutor(max_workers=render_workers, mp_context=multiprocessing.get_context("spawn"))
+                if render_workers > 1 else None)
+    try:
+        for terrain_index, terrain in enumerate(terrains):
+            terrain_id = terrain["terrain_id"]
+            pending_views = {}
+            if executor is not None:
+                for view in range(views):
+                    pending = {style: int.from_bytes(hashlib.sha256(f"{seed}:{terrain_id}:{view}:{style}".encode()).digest()[:8], "little")
+                               for style in styles if f"{terrain_id}_v{view:03d}_{style}" not in done}
+                    if pending:
+                        worker_height, _, worker_camera = _generation_view(terrain, view, seed, extent_m, image_size, camera_recipe)
+                        pending_views[view] = executor.submit(_render_view_worker, worker_height, extent_m,
+                            worker_camera, pending, terrain["water_level_m"], reuse_geometry)
+            for view in range(views):
+                rotation = view % 4
+                height, valid, camera = _generation_view(terrain, view, seed, extent_m, image_size, camera_recipe)
+                target_path = f"terrains/{terrain_id}_r{rotation}.npz"
+                map_water = height < terrain["water_level_m"] if terrain["water_level_m"] is not None else np.zeros_like(valid)
+                file = root/target_path
+                if file.exists():
+                    with np.load(file, allow_pickle=False) as existing:
+                        if not np.array_equal(existing["height_m"], height) or not np.array_equal(existing["valid_mask"], valid):
+                            raise ValueError("Existing target geometry differs from deterministic generation")
+                else:
+                    _write_npz(file, height_m=height, valid_mask=valid, water_mask=map_water)
+                target_sha = sha256_file(file)
+                style_renders = pending_views[view].result() if view in pending_views else None
+                if style_renders is None and reuse_geometry:
+                    pending = {style: int.from_bytes(hashlib.sha256(f"{seed}:{terrain_id}:{view}:{style}".encode()).digest()[:8], "little")
+                               for style in styles if f"{terrain_id}_v{view:03d}_{style}" not in done}
+                    if pending:
+                        style_renders = render_heightfield_styles(height, extent_m, camera,
+                            style_seeds=pending, water_level_m=terrain["water_level_m"])
+                for style in styles:
+                    sample_id = f"{terrain_id}_v{view:03d}_{style}"
+                    if sample_id in done:
+                        records.append(done[sample_id])
+                        continue
+                    render_seed = int.from_bytes(hashlib.sha256(f"{seed}:{terrain_id}:{view}:{style}".encode()).digest()[:8], "little")
+                    rendered = (style_renders[style] if style_renders is not None else
+                                render_heightfield(height, extent_m, camera, style=style, seed=render_seed,
+                                                   water_level_m=terrain["water_level_m"]))
+                    rgb_path, aux_path = f"images/{sample_id}.png", f"aux/{sample_id}.npz"
+                    (root/"images").mkdir(exist_ok=True)
+                    image_temp = root/(rgb_path+".tmp")
+                    Image.fromarray(rendered["rgb"]).save(image_temp, format="PNG")
+                    os.replace(image_temp, root/rgb_path)
+                    _write_npz(root/aux_path, **{key: value for key, value in rendered.items() if key != "rgb"})
+                    record = {"schema_version": 1, "sample_id": sample_id, "terrain_id": terrain_id,
+                              "group_id": terrain["group_id"], "split": terrain["split"], "style_id": style,
+                              "view_id": view, "rgb_path": rgb_path, "height_path": target_path, "aux_path": aux_path,
+                              "rgb_sha256": sha256_file(root/rgb_path), "height_sha256": target_sha,
+                              "aux_sha256": sha256_file(root/aux_path), "extent_m": float(extent_m),
+                              "spacing_m": float(extent_m)/(height_size-1), "height_size": height_size,
+                              "camera": camera, "source": terrain["source"], "renderer": "cpu-heightfield-v1",
+                              "water_level_m": terrain["water_level_m"], "target_rotation_quadrants": rotation}
+                    with progress_path.open("a", encoding="utf-8") as stream:
+                        stream.write(json.dumps(record, sort_keys=True, allow_nan=False)+"\n")
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    records.append(record)
+            if progress_callback:
+                progress_callback({"phase": "generate", "reused": False, "terrain_id": terrain_id,
+                    "completed_terrains": terrain_index+1, "total_terrains": len(terrains),
+                    "completed_samples": len(records), "total_samples": len(terrains)*views*len(styles)})
+    finally:
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
     expected = len(terrains)*views*len(styles)
     if len(records) != expected:
         raise RuntimeError("Incomplete generated corpus")

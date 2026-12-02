@@ -123,6 +123,18 @@ def validate_config(config):
         _positive(t[k], f"training.{k}")
     for k in ("weight_decay", "gradient_weight", "style_consistency_weight"):
         _positive(t[k], f"training.{k}", zero=True)
+    # Optional supervised UNet terms: absent keys must stay absent so old
+    # checkpoint fingerprints remain usable after installing this revision.
+    for k in ("multiscale_weight", "normal_weight"):
+        if k in t:
+            _positive(t[k], f"training.{k}", zero=True)
+            if t[k] and c["family"] != "unet":
+                raise ValueError(f"training.{k} is supported only for UNet regression")
+    factors = t.get("multiscale_factors", [2, 4])
+    if (not isinstance(factors, (list, tuple)) or not factors or
+            any(type(factor) is not int or not 2 <= factor <= c["data"]["height_size"] for factor in factors)
+            or len(set(factors)) != len(factors)):
+        raise ValueError("training.multiscale_factors must be distinct integers from two through height_size")
     if not isinstance(t["amp"], bool) or not isinstance(c["data"]["augment"], bool):
         raise ValueError("training.amp and data.augment must be booleans")
     # Do not insert a default key into historical configs: their checkpoint
@@ -196,6 +208,16 @@ def config_fingerprint(config):
     c["encoder"].pop("weights_path", None)
     if c["data"].get("appearance_policy", "legacy") == "legacy":
         c["data"].pop("appearance_policy", None)
+    # Explicit zero weights describe the same historical objective. Factors
+    # matter only when the multiscale term is active; default and explicit
+    # [2,4] then share one semantic fingerprint.
+    if not c["training"].get("multiscale_weight", 0.):
+        c["training"].pop("multiscale_weight", None)
+        c["training"].pop("multiscale_factors", None)
+    else:
+        c["training"].setdefault("multiscale_factors", [2, 4])
+    if not c["training"].get("normal_weight", 0.):
+        c["training"].pop("normal_weight", None)
     return hashlib.sha256(json.dumps(c, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
@@ -215,7 +237,9 @@ def apply_overrides(config, overrides=None):
         if section not in allowed or not isinstance(values, dict):
             raise ValueError(f"Unknown or invalid override section: {section}")
         for key, value in values.items():
-            optional = {("encoder", "weights_path"), ("data", "appearance_policy")}
+            optional = {("encoder", "weights_path"), ("data", "appearance_policy"),
+                        ("training", "multiscale_weight"), ("training", "multiscale_factors"),
+                        ("training", "normal_weight")}
             if key not in result[section] and (section, key) not in optional:
                 raise ValueError(f"Unknown experiment setting: {section}.{key}")
             if (section, key) == ("data", "root"):

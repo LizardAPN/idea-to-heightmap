@@ -856,7 +856,167 @@ if INCLUDE_VISUALS_IN_REPORT:
 subprocess.run(command, cwd=ROOT, check=True)
 print("Сохрани этот notebook с выводами. Новые архивы находятся в outputs/run_reports/.")'''),
         ],
+        'geometry_detail': geometry_detail_cells(),
     }
+
+
+def geometry_detail_cells():
+    return [
+        md(r'''# 08 · UNet: формы островов и детализация 64 → 128 → 256
+
+**Вход:** окружение проекта и сохранённый профиль из 00; предыдущие результаты могут использоваться как справочный baseline. **Результат:** новые корпуса, контролируемая матрица UNet, фиксированный validation с известной геометрией, внешние референсы и Unity-экспорт.
+
+Для готового pilot можно сразу выполнить этот notebook. Пять основных вариантов последовательно проверяют новый генератор, разрешение heightmap и плотность RGB-токенов. Все новые модели используют appearance augmentation и consistency=0. Улучшение качества устанавливается измерениями после запуска.
+
+В pilot исходный рельеф действительно создаётся на 256×256. Карты 64/128 получаются из него при неизменных RGB и камерах. Старые данные и активный checkpoint сохраняются в прежнем workflow. Первый Run All включает CPU-рендер и пять обучений; это полноценный исследовательский запуск, который может занять часы. Повторный запуск проверяет кеш и продолжает незавершённое обучение.'''),
+        bootstrap("geometry_detail"),
+        md(r'''## 1. Параметры
+
+`PROFILE=None` читает существующий профиль. Pilot: 300 обучающих/validation/test геометрий на каждый из двух генераторов, 4 ракурса × 3 стиля, 30 эпох. Отдельный benchmark содержит 30 validation-островов, полученных из другого seed; его служебная train-нормализация не применяется к прогнозам моделей. Smoke использует маленькие сети и сетки 16/32/64 для проверки соединения компонентов.
+
+`legacy` — новый контроль с прежними формами/камерами, но тем же числом геометрий, аугментациями и бюджетом, что у остальных новых вариантов. `geometry` меняет данные; `detail` увеличивает цель до128; `tokens` сохраняет128 и увеличивает сетку токенов до16×16; `ultra` увеличивает цель до256. `losses` — дополнительная, выключенная по умолчанию абляция функции потерь.
+
+Для короткого прохода можно задать `VARIANTS=("geometry", "detail")`. Для полноценного сравнения оставь пять вариантов. Изменение рецепта создаёт отдельные идентификаторы; менять epochs в существующем checkpoint для resume не нужно.'''),
+        code(r'''PROFILE = None                    # None: профиль существующего проекта; либо smoke/pilot/full
+EXPERIMENT_TAG = "v1"
+SEED = 42                         # инициализация/обучение модели
+DATA_SEED = 1042                  # новые train/val/test геометрии
+BENCHMARK_SEED = 2042             # независимые геометрии общего benchmark
+TERRAIN_COUNT = None              # pilot:300, smoke:12
+BENCHMARK_TERRAIN_COUNT = None    # pilot:32 = 1 служебный train + 30 val + 1 test
+VIEWS = None                      # pilot:4, smoke:2
+EPOCHS = None                     # pilot:30, smoke:1
+IMAGE_SIZE = None                 # pilot:224; full:448; DINO требует кратность14
+VARIANTS = ("legacy", "geometry", "detail", "tokens", "ultra")
+INCLUDE_DETAIL_LOSS = False       # добавляет отдельный вариант losses, не меняет основные
+CPU_RENDER_WORKERS = 2            # 1–4 процесса; одинаковые данные при любом значении
+DEVICE = "auto"
+ALLOW_MODEL_DOWNLOAD = False      # использует ранее закэшированный DINOv2-S
+ENCODER_LOCAL_REPO = None         # при None наследуется совместимый offline-путь baseline
+ENCODER_WEIGHTS_PATH = None
+RUN_TRAINING = True
+INCLUDE_PREVIOUS_BASELINE = True
+INCLUDE_LEGACY_VALIDATION = True
+EVALUATION_ATTEMPT = "v1"          # после прерванной оценки: новая метка, например v2
+REFERENCE_ATTEMPT = "v1"
+REFERENCES_MANIFEST = ROOT / "data/references/manifest.json"
+REFERENCE_IMAGES_DIR = ROOT / "data/references/images"
+INCLUDE_VISUALS_IN_REPORT = True''', tags=['parameters']),
+        code(r'''from heightmap_image.geometry_detail_study import (
+    plan_geometry_detail_study, describe_geometry_detail_study, preflight_geometry_detail_study,
+    prepare_geometry_detail_study, plot_geometry_detail_targets, train_geometry_detail_study,
+    geometry_detail_checkpoints, evaluate_geometry_detail_study, geometry_detail_reference_root,
+)
+from heightmap_image.references import create_reference_manifest, compare_unet_references
+from heightmap_image.plots import set_plot_style
+import matplotlib.pyplot as plt
+set_plot_style()
+chosen_variants = tuple(VARIANTS)
+if INCLUDE_DETAIL_LOSS and "losses" not in chosen_variants:
+    chosen_variants += ("losses",)
+plan = plan_geometry_detail_study(ROOT, profile=PROFILE, tag=EXPERIMENT_TAG, seed=SEED,
+    data_seed=DATA_SEED, benchmark_seed=BENCHMARK_SEED, terrain_count=TERRAIN_COUNT,
+    benchmark_terrain_count=BENCHMARK_TERRAIN_COUNT, views=VIEWS, epochs=EPOCHS,
+    image_size=IMAGE_SIZE, variants=chosen_variants, device=DEVICE,
+    allow_model_download=ALLOW_MODEL_DOWNLOAD, encoder_local_repo=ENCODER_LOCAL_REPO,
+    encoder_weights_path=ENCODER_WEIGHTS_PATH, include_previous_baseline=INCLUDE_PREVIOUS_BASELINE,
+    include_legacy_validation=INCLUDE_LEGACY_VALIDATION)
+preflight = preflight_geometry_detail_study(plan, require_training=True)
+print("Предварительная проверка:", preflight)
+for row in describe_geometry_detail_study(plan):
+    print(row)
+print("Исторические модели:", list(plan["historical"]))
+print("Каталог исследования:", plan["study_dir"])
+reference_suite = create_reference_manifest(REFERENCES_MANIFEST, REFERENCE_IMAGES_DIR,
+    extent_m=plan["request"]["data_spec"]["extent_m"], category="unlabelled")
+print("Внешние референсы:", reference_suite["status"])'''),
+        md(r'''## 2. Проверить геометрию до дорогого рендера
+
+Шесть типов береговой линии сочетаются с островами, горными хребтами, озёрами, плато и каньонами. На рисунке — истинные карты генератора, не предсказания UNet. Уровень воды задан в метрах. Картина ниже позволяет проверить, появились ли нужные бухты и полуострова до обучения.'''),
+        code(r'''from heightmap_image.terrain_shapes import plot_island_gallery
+report_dir = Path(plan["report_dir"])
+report_dir.mkdir(parents=True, exist_ok=True)
+plot_island_gallery(size=plan["request"]["data_spec"]["master_height_size"],
+    seed=DATA_SEED, extent_m=plan["request"]["data_spec"]["extent_m"],
+    output_path=report_dir / "geometry_preview.png")
+plt.show()'''),
+        md(r'''## 3. Создать нативные корпуса и производные разрешения
+
+Рендер использует одну геометрию глубины/видимости для разных стилей одного ракурса. Несколько CPU-процессов вычисляют независимые виды; запись и порядок примеров остаются детерминированными. Частичный корпус продолжается по проверенным progress-записям.
+
+Пониженные цели сохраняют оригинальные RGB и камеры побайтно. Высоты ресемплируются в той же мировой системе координат, видимость проверяется относительно нативной поверхности. Нормализация каждой обучающей цели оценивается только по train. Benchmark фиксируется до обучения и не пересекается с train кандидатов.'''),
+        code(r'''data_report = prepare_geometry_detail_study(plan, render_workers=CPU_RENDER_WORKERS)
+print("Данные:", data_report["status"])
+for name, item in data_report["datasets"].items():
+    print(name, {"fingerprint": item["fingerprint"][:12],
+                 "samples": item["audit"]["samples"], "height_size": item["audit"]["height_size"]})
+for name, item in data_report["benchmarks"].items():
+    print("Benchmark", name, {"RGB": item["sample_count"], "terrain": item["terrain_count"],
+                               "id": item["benchmark_id"]})
+fig = plot_geometry_detail_targets(plan)
+fig.savefig(report_dir / "resolution_targets.png", dpi=140)
+plt.show()'''),
+        md(r'''## 4. Обучить UNet
+
+Все новые варианты стартуют со свежих обучаемых весов и одинакового pretrained DINOv2-S. Для256 используется microbatch1 и accumulation8; у64/128 — microbatch2 и accumulation4. Эффективный batch остаётся8. В smoke размеры меньше. Фактические optimizer steps, время эпох и CUDA allocator peaks сохраняются в истории.
+
+Веса дополнительных multiscale/normal losses — стартовые гипотезы. Они включаются только в варианте `losses`. Базовые абляции продолжают использовать L1 + физический gradient loss. Более высокое разрешение даёт возможность представить мелкие формы, но не гарантирует улучшения ошибки или художественного переноса.'''),
+        code(r'''if RUN_TRAINING:
+    training_report = train_geometry_detail_study(plan)
+    print("Обучение:", training_report["status"])
+    for name, item in training_report["models"].items():
+        print(name, {"global_step": item["result"]["global_step"],
+                     "resources": item["result"].get("resources")})
+candidates = geometry_detail_checkpoints(plan)
+print("Готовые кандидаты:", list(candidates))'''),
+        md(r'''## 5. Оценить на общих истинных картах высот
+
+Все кандидаты получают одинаковые RGB общего benchmark. Прогноз декодируется собственной train-нормализацией модели в метры и переводится на фиксированную сетку истинной поверхности. Интерполяция64→256 не считается восстановленной детализацией. Метрики включают RMSE, градиенты/нормали, IoU суши/воды и береговые границы в метрах. Отсутствующий берег отражается статусом и coverage.
+
+Новый benchmark и прежний validation — отдельные suites. Исторический baseline обучался с другим бюджетом; причинные сравнения делай между новыми `legacy → geometry → detail → tokens → ultra`. Test не используется для выбора, активный checkpoint автоматически не меняется. После прерванной оценки измени только `EVALUATION_ATTEMPT`.'''),
+        code(r'''from heightmap_image.geometry_benchmark import plot_geometry_comparison, plot_geometry_benchmark
+evaluation = evaluate_geometry_detail_study(plan, device=DEVICE,
+    attempt=EVALUATION_ATTEMPT, save_predictions=3)
+for suite_name, suite in evaluation["suites"].items():
+    print("Validation suite:", suite_name)
+    for row in suite["comparison"]["rows"]:
+        print({key: row.get(key) for key in ("candidate", "native_height_size", "rmse_m",
+            "normal_error_deg", "land_iou", "water_iou", "shoreline_f1", "shoreline_mean_distance_m")})
+    plot_geometry_comparison(suite["comparison"])
+    plt.show()
+    selected_name = "ultra" if "ultra" in suite["reports"] else next(iter(suite["reports"]))
+    plot_geometry_benchmark(suite["reports"][selected_name], max_previews=3)
+    plt.show()
+print("Evaluation:", evaluation["status"], evaluation["output_dir"])'''),
+        md(r'''## 6. Сравнить на собственных референсах и экспортировать Terrain
+
+Референсы остаются теми же, что в07. Каждая модель экспортирует свою нативную карту в метрах и Unity RAW допустимого размера 2^n+1. Сетка257×257 для результата256×256 — формат экспорта, а не дополнительные предсказанные детали. Неполный вид берега остаётся неоднозначным входом; первым целевым режимом здесь является обзор полного острова.
+
+Без эталонных высот для художественных картинок численный победитель не вычисляется. Смотри на бухты, полуострова, озёра и плоские участки, которые действительно видны на изображении. После прерванного экспорта измени только `REFERENCE_ATTEMPT`.'''),
+        code(r'''checkpoints = {name: item["checkpoint"] for name, item in candidates.items()}
+reference_report = compare_unet_references(checkpoints, REFERENCES_MANIFEST,
+    geometry_detail_reference_root(plan, attempt=REFERENCE_ATTEMPT),
+    device=DEVICE, seed=SEED, unity_resolution=None)
+print("Референсы:", reference_report["status"])
+if reference_report["status"] == "complete":
+    from IPython.display import display, Image as DisplayImage
+    for item in reference_report["previews"][:4]:
+        display(DisplayImage(filename=str(Path(reference_report["output_dir"]) / item["figure_path"])))
+    print("Результаты и Unity RAW:", reference_report["output_dir"])
+else:
+    print("Внешних изображений пока нет. Добавь их в data/references/images/ для отдельной проверки переноса.")'''),
+        md(r'''## 7. Сохранить результат итерации
+
+Сохрани notebook с выводами и пришли ZIP, созданный ниже. В него входят данные именно последнего geometry/detail study: план, рецепты, конфиги, histories, CSV/JSON метрик, ограниченные NPZ/PNG и внешняя галерея при включённом флаге. Сырые корпуса и веса исключены. Коллектор сообщает пропуски по размеру/числу файлов; ничего автоматически не отправляется.
+
+При ошибке также выполни сборщик: частичные метаданные нужны для диагностики. Для фиксации результата полезны ZIP, этот notebook с выводами и указание, какие бухты/озёра на внешних сравнениях сохранились или исчезли.'''),
+        code(r'''import subprocess
+command = [sys.executable, str(ROOT / "scripts/collect_run_report.py"), "--geometry-detail"]
+if INCLUDE_VISUALS_IN_REPORT:
+    command.append("--include-visuals")
+subprocess.run(command, cwd=ROOT, check=True)
+print("Сохрани notebook с выводами. Архив: outputs/run_reports/.")'''),
+    ]
 
 
 def build_notebooks(root=ROOT):

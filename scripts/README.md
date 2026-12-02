@@ -8,8 +8,8 @@
 | `collect_run_report.py` | Собирает ограниченный ZIP отчётов текущего корпуса и UNet studies; `--include-visuals` добавляет ограниченные prediction NPZ, сравнительные PNG и канонические RGB-копии; без весов, полного корпуса и отправки в сеть |
 | `test_image_pipeline.py` | Новые data/geometry/models/resume/inference tests; skips дают exit 2 без явного data-only флага |
 | `smoke_image_pipeline.py` | Отдельная техническая CPU-проверка четырёх сохранённых RGB-моделей; не является активным UNet study, требует PyTorch |
-| `validate_image_notebooks.py` | Находит восемь этапов 00–07 по registry/metadata; проверяет схему/синтаксис. `--execute` запускает зарегистрированный smoke-маршрут в Jupyter, выключая установку/downloads в копиях |
-| `build_image_notebooks.py` | Пересоздаёт авторские 00–07, сохраняя перенесённые расположения и стабильные cell IDs; пользователю для экспериментов не требуется |
+| `validate_image_notebooks.py` | Находит девять этапов 00–08 по registry/metadata; проверяет схему/синтаксис. `--execute` запускает зарегистрированный smoke-маршрут в Jupyter, выключая установку/downloads в копиях |
+| `build_image_notebooks.py` | Пересоздаёт авторские 00–08, сохраняя перенесённые расположения и стабильные cell IDs; пользователю для экспериментов не требуется |
 | `check_environment.py` | Read-only проверка зависимостей и операции CUDA; ошибка при отсутствующей обязательной зависимости |
 | `prepare_local_data.py` | Проверка и подготовка локальных Kartverket GeoTIFF; `--inspect` без записи, `--force` с backup |
 | `train_heightmap.py` | Обучение одного YAML-эксперимента; `--resume` с границы эпохи |
@@ -43,3 +43,7 @@ python scripts/train_heightmap.py --config configs/experiments/unet.yaml
 `test_training.py --allow-skips` позволяет ограниченную диагностику без PyTorch; вывод INCOMPLETE не подтверждает работоспособность моделей. Smoke завершится ошибкой до создания синтетических данных, если PyTorch не установлен.
 
 CLI не устанавливают ПО. RGB-обучение может скачать закреплённые исходники/веса DINO только при явном `encoder.allow_download=true`; smoke этого не требует. Notebook 00 содержит отдельный явно включённый установщик. Старый `setup_environment.sh` сохранён как установщик исходного шаблона; для нового workflow предпочтителен 00 и [IMAGE_WORKFLOW.md](../docs/IMAGE_WORKFLOW.md).
+
+## Geometry/detail study
+
+[08_geometry_and_detail.ipynb](../notebooks/08_geometry_and_detail.ipynb) использует `heightmap_image.geometry_detail_study` и отдельный frozen benchmark. `python scripts/collect_run_report.py --geometry-detail --include-visuals` собирает только последний зарегистрированный study из `runs/geometry_detail/latest.json`, включая его новые корпуса. Численные метаданные имеют приоритет перед PNG/NPZ; веса и полный датасет исключены. Протокол: [UNET_GEOMETRY_DETAIL.md](../docs/UNET_GEOMETRY_DETAIL.md).
