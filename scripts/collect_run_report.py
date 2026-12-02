@@ -1,7 +1,9 @@
 """Bundle bounded metadata for the current corpus; never upload or run training.
 
-Standard library only. Excludes raw data, model weights, source images and
-notebook contents. This is an evidence collector, not a fresh dataset audit.
+Standard library only. Excludes raw datasets, model weights and notebook contents.
+Optional --include-visuals adds bounded prediction arrays and rendered reference
+comparisons, including RGB copies. It never uploads anything. This is an evidence
+collector, not a fresh dataset audit.
 """
 from __future__ import annotations
 
@@ -71,7 +73,7 @@ def read_object(root, path):
         return {}
 
 
-def candidates(root, plan, workflow):
+def candidates(root, plan, workflow, *, include_visuals=False):
     paths = {root / 'runs/image_plan.json', root / 'runs/image_workflow.json'}
     for field, state, names in [
         ('dataset_dir', workflow, ('dataset.json', 'normalization.json')),
@@ -93,8 +95,22 @@ def candidates(root, plan, workflow):
     runs = root / 'runs' / f'image_{profile}' / corpus
     for name in ('config.yaml', 'history.json', 'result.json', 'environment.json'):
         paths.update(runs.glob(f'*/*/{name}'))
-    for name in ('evaluation.json', 'domain_evaluation.json', 'per_sample.csv'):
+    for name in ('evaluation.json', 'domain_evaluation.json', 'controls_evaluation.json', 'per_sample.csv'):
         paths.update(runs.glob(f'*/*/evaluation/*/*/{name}'))
+    paths.update((root / 'runs/unet_studies' / profile / corpus).glob('*/study.json'))
+    studies = root / 'reports/unet_studies' / profile / corpus
+    paths.update(studies.glob('*/*/*.json'))
+    references = root / 'outputs/unet_references' / profile / corpus
+    for name in ('reference_comparison.json', 'review_template.json'):
+        paths.update(references.glob(f'*/*/{name}'))
+    paths.update(references.glob('*/*/references/*/*/unity.json'))
+    if include_visuals:
+        for pattern in ('prediction_*.npz', 'pair_*.npz', 'pair_*.png'):
+            paths.update(runs.glob(f'*/*/evaluation/*/*/{pattern}'))
+        paths.update(studies.glob('*/*/*.png'))
+        for name in ('reference.png', 'comparison.png'):
+            paths.update(references.glob(f'*/*/references/*/{name}'))
+        paths.update(references.glob('*/*/references/*/*/model_input.png'))
     for name in ('leaderboard.json', 'leaderboard.csv'):
         paths.update((root / 'reports/image_workflow' / profile / corpus).glob(f'*/*/{name}'))
     paths.update((root / 'reports/image_geometry' / profile / corpus).glob('*/*/geometry_report.json'))
@@ -153,7 +169,7 @@ def notebook_summary(root):
     return result
 
 
-def collect(root: Path, output: Path) -> dict:
+def collect(root: Path, output: Path, *, include_visuals=False) -> dict:
     root = root.resolve()
     if not (root / 'pyproject.toml').is_file() or not (root / 'src/heightmap_image').is_dir():
         raise ValueError('Choose the project root containing pyproject.toml and src/heightmap_image')
@@ -163,7 +179,7 @@ def collect(root: Path, output: Path) -> dict:
     plan = read_object(root, root / 'runs/image_plan.json')
     workflow = read_object(root, root / 'runs/image_workflow.json')
     included, skipped, payloads, total = [], [], [], 0
-    for path in candidates(root, plan, workflow):
+    for path in candidates(root, plan, workflow, include_visuals=include_visuals):
         name = path.relative_to(root).as_posix()
         if not safe_file(root, path):
             skipped.append({'path': name, 'reason': 'missing, symlink or outside project'})
@@ -192,6 +208,7 @@ def collect(root: Path, output: Path) -> dict:
     manifest = {'schema_version': 1, 'created_utc': datetime.now(timezone.utc).isoformat(),
                 'current_profile': workflow.get('profile'), 'dataset_fingerprint': workflow.get('dataset_fingerprint'),
                 'active_run_name': workflow.get('active_run_name'), 'runtime': runtime_info(root),
+                'include_visuals': bool(include_visuals),
                 'notebooks': notebook_summary(root), 'files': included, 'skipped': skipped,
                 'note': 'Collected existing evidence only. Not a fresh audit or proof of successful training. '
                         'Notebook execution counts do not prove that all outputs are current. '
@@ -209,9 +226,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project-root', type=Path, default=ROOT)
     parser.add_argument('--output', type=Path, help='Default: outputs/run_reports/run_report_<UTC>.zip')
+    parser.add_argument('--include-visuals', action='store_true',
+                        help='Include bounded prediction NPZ and reference comparison PNG/RGB copies; no upload')
     args = parser.parse_args(argv)
     output = args.output or Path('outputs/run_reports') / ('run_report_' + datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f') + '.zip')
-    print(json.dumps(collect(args.project_root, output), ensure_ascii=False, indent=2))
+    print(json.dumps(collect(args.project_root, output, include_visuals=args.include_visuals), ensure_ascii=False, indent=2))
     return 0
 
 

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "references": [
+    {
+      "id": "stylized_coast",
+      "image": "images/stylized_coast.png",
+      "extent_m": 1024.0,
+      "category": "stylized_art",
+      "notes": "Сохранить крупную форму берега и положение горного массива."
+    },
+    {
+      "id": "landscape_photo",
+      "image": "images/landscape_photo.jpg",
+      "extent_m": 1024.0,
+      "category": "photograph",
+      "notes": "Сравнить видимые возвышенности и понижения; эталонной DEM нет."
+    }
+  ]
+}

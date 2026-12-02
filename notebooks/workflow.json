@@ -64,6 +64,15 @@
       "requires": ["evaluate_models"],
       "inputs": "Выбранный checkpoint, RGB-референс, seeds и размер участка",
       "outputs": "NPY, Unity RAW, preview и метаданные генерации"
+    },
+    {
+      "id": "refine_unet",
+      "order": 7,
+      "path": "07_refine_unet.ipynb",
+      "title": "UNet: устойчивость к стилю и внешние референсы",
+      "requires": ["train_models", "evaluate_models"],
+      "inputs": "Готовый UNet baseline, прежний корпус и пользовательские RGB",
+      "outputs": "Два контролируемых UNet-эксперимента, полный val, controls и сравнение референсов"
     }
   ],
   "additional_tracks": [

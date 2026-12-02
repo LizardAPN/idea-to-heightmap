@@ -13,8 +13,9 @@ import math
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageEnhance, ImageOps
+from PIL import Image, ImageOps
 
+from .appearance import augment_appearance, validate_appearance_policy
 from .geometry import resize_camera, validate_camera
 
 SCHEMA_VERSION = 1
@@ -298,7 +299,8 @@ class ImageTerrainDataset:
     an approximate scene. Its RGB can be requested for consistency training.
     """
     def __init__(self, root, split="train", image_size=224, augment=False, seed=42,
-                 verify=True, return_style_pair=False):
+                 verify=True, return_style_pair=False, appearance_policy="legacy"):
+        self.appearance_policy = validate_appearance_policy(appearance_policy)
         self.root = self.directory = Path(root).resolve()
         audit_dataset(self.root, verify_files=verify)
         self.rows = load_records(self.root, split)
@@ -332,19 +334,35 @@ class ImageTerrainDataset:
         return load_numpy_sample(self.root, self.rows[index], image_size=self.image_size,
                                  verify=self.verify, normalization=self.normalization)
 
+    def numpy_training_sample(self, index):
+        """Inspect the actual loader input, including train-only RGB augmentation.
+
+        ``numpy_sample`` remains a clean inspection API. This method is also
+        used by ``__getitem__``, so augmentation can be validated without Torch.
+        All labels/cameras stay unchanged; a paired RGB shares terrain and view.
+        The versioned policy uses independent primary/paired streams. Legacy
+        behavior keeps the paired RGB clean for checkpoint reproducibility.
+        """
+        sample = self.numpy_sample(index)
+        if self.augment:
+            sample["image"] = augment_appearance(sample["image"], seed=self.seed, epoch=self.epoch,
+                sample_id=sample["sample_id"], role="primary", policy=self.appearance_policy)
+        if self.return_style_pair:
+            other = self.numpy_sample(self.partners[index])
+            paired = other["image"]
+            if self.augment and self.appearance_policy != "legacy":
+                paired = augment_appearance(paired, seed=self.seed, epoch=self.epoch,
+                    sample_id=other["sample_id"], role="paired", policy=self.appearance_policy)
+            sample["paired_image"] = paired
+            sample["has_style_pair"] = self.partners[index] != index
+        return sample
+
     def __getitem__(self, index):
         try:
             import torch
         except ImportError as exc:
             raise ImportError("Training requires PyTorch. Use numpy_sample() for inspection without Torch.") from exc
-        sample = self.numpy_sample(index)
-        if self.augment:
-            digest = hashlib.sha256(f"{self.seed}:{self.epoch}:{sample['sample_id']}".encode()).digest()
-            rng = np.random.default_rng(int.from_bytes(digest[:8], "little"))
-            rgb = Image.fromarray(np.rint(sample["image"].transpose(1, 2, 0)*255).astype(np.uint8))
-            rgb = ImageEnhance.Brightness(rgb).enhance(float(rng.uniform(.85, 1.15)))
-            rgb = ImageEnhance.Color(rgb).enhance(float(rng.uniform(.8, 1.2)))
-            sample["image"] = np.ascontiguousarray(np.asarray(rgb).transpose(2, 0, 1)/255., dtype=np.float32)
+        sample = self.numpy_training_sample(index)
         result = {key: torch.from_numpy(np.ascontiguousarray(sample[key]))
                   for key in ("image", "height", "height_m", "valid_mask", "visible_mask", "water_mask")}
         result.update({key: sample[key] for key in ("sample_id", "terrain_id", "group_id", "style_id")})
@@ -353,9 +371,8 @@ class ImageTerrainDataset:
         result["camera_K"] = torch.tensor(sample["camera"]["K"], dtype=torch.float32)
         result["camera_to_world"] = torch.tensor(sample["camera"]["camera_to_world"], dtype=torch.float32)
         if self.return_style_pair:
-            other = self.numpy_sample(self.partners[index])
-            result["paired_image"] = torch.from_numpy(other["image"])
-            result["has_style_pair"] = torch.tensor(self.partners[index] != index)
+            result["paired_image"] = torch.from_numpy(sample["paired_image"])
+            result["has_style_pair"] = torch.tensor(sample["has_style_pair"])
         return result
 
 

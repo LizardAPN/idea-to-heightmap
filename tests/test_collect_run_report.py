@@ -35,8 +35,8 @@ class RunReportTests(unittest.TestCase):
         path.write_text(json.dumps(data) if not isinstance(data, str) else data, encoding='utf-8')
         return path
 
-    def read_bundle(self, output='outputs/report.zip'):
-        summary = collector.collect(self.root, Path(output))
+    def read_bundle(self, output='outputs/report.zip', *, include_visuals=False):
+        summary = collector.collect(self.root, Path(output), include_visuals=include_visuals)
         with zipfile.ZipFile(summary['archive']) as archive:
             self.assertIsNone(archive.testzip())
             return {name: archive.read(name) for name in archive.namelist()}
@@ -103,6 +103,30 @@ class RunReportTests(unittest.TestCase):
         self.assertIsNone(report['current_profile'])
         self.assertIn('runs/image_plan.json', files)
         self.assertNotIn('runs/image_workflow.json', files)
+
+    def test_unet_study_metadata_and_opt_in_visuals_are_collected_without_weights(self):
+        corpus = self.fingerprint[:12]
+        study = f'reports/unet_studies/smoke/{corpus}/studyid/evalid'
+        refs = f'outputs/unet_references/smoke/{corpus}/studyid/comparisonid'
+        self.put(f'runs/unet_studies/smoke/{corpus}/studyid/study.json', {'status': 'training_complete'})
+        self.put(study + '/unet_study_evaluation.json', {'status': 'complete'})
+        self.put(study + '/appearance_breakdown.json', {'coverage': {'sample_count': 528}})
+        self.put(refs + '/reference_comparison.json', {'has_ground_truth': False})
+        self.put(refs + '/references/island/comparison.png', 'reference comparison with source RGB')
+        self.put(refs + '/references/island/reference.png', 'canonical source RGB')
+        self.put(refs + '/references/island/baseline/model_input.png', 'model input')
+        self.put(refs + '/references/island/baseline/heightmap.raw', 'large heightmap')
+        self.put(self.run + '/evaluation/unet_evalid/val/prediction_0000.npz', 'small prediction fixture')
+        self.put(self.run + '/evaluation/unet_evalid/controls_val/controls_evaluation.json', {'metrics': {}})
+        default = self.read_bundle()
+        self.assertIn(study + '/unet_study_evaluation.json', default)
+        self.assertIn(refs + '/reference_comparison.json', default)
+        self.assertFalse(any(name.endswith(('.npz', 'comparison.png', 'model_input.png', 'reference.png')) for name in default))
+        visual = self.read_bundle('outputs/visual_report.zip', include_visuals=True)
+        self.assertIn(refs + '/references/island/reference.png', visual)
+        self.assertIn(self.run + '/evaluation/unet_evalid/val/prediction_0000.npz', visual)
+        self.assertTrue(json.loads(visual['run_report.json'])['include_visuals'])
+        self.assertFalse(any(name.endswith(('.raw', '.pt')) for name in visual))
 
 
 if __name__ == '__main__':

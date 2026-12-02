@@ -189,6 +189,23 @@ class PortableWorkflowTests(unittest.TestCase):
         self.assertEqual(get_checkpoints(self.root), {"unet_seed42": str(selected)})
         self.assertEqual(get_checkpoints(self.root, "baseline"), {"unet_seed42": str(baseline), "style_ddpm_seed42": str(unrelated)})
 
+    def test_family_filter_does_not_require_paused_architecture_files(self):
+        self.publish()
+        baseline = self.checkpoint()
+        paused = self.checkpoint("baseline", "ddpm")
+        style = self.checkpoint("baseline_style_consistency", "unet")
+        paused.unlink()  # The recorded alternative can be offline while UNet is evaluated.
+        self.assertEqual(get_checkpoints(self.root, "baseline", families=("unet",)),
+                         {"unet_seed42": str(baseline), "style_unet_seed42": str(style)})
+        self.assertEqual(get_checkpoints(self.root, "baseline", families=("unet",),
+                                         include_style_ablation=False),
+                         {"unet_seed42": str(baseline)})
+        with self.assertRaises(FileNotFoundError):
+            get_checkpoints(self.root, "baseline")
+        for families in ((), ("unet", "unet"), ("unknown",)):
+            with self.subTest(families=families), self.assertRaises(ValueError):
+                get_checkpoints(self.root, "baseline", families=families)
+
     def test_new_checkpoint_or_active_run_invalidates_selection(self):
         self.publish()
         first = self.checkpoint()

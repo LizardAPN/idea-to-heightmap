@@ -97,18 +97,26 @@ def _save_comparison(path, sample, changed_rgb, original, changed, mode, baselin
 
 def evaluate_style_domain(checkpoint_path, dataset_dir=None, *, split="test", style="posterize",
                           max_samples=8, seed=101, output_dir=None, device="auto",
-                          sampling_steps=None, guidance_scale=None):
+                          sampling_steps=None, guidance_scale=None, sample_ids=None,
+                          save_previews=None):
     """Compare original and shifted held-out RGB with identical sampling noise.
 
     Use ``val`` while choosing settings and a separate final ``test`` once.
     This is an evaluation only: no parameters, training targets, or dataset
     normalization are changed. Runtime imports/download policy is inherited
     from the normal frozen-checkpoint inference path.
+
+    Explicit ``sample_ids`` take precedence over ``max_samples`` and must all
+    belong to the requested split. ``save_previews=None`` preserves the legacy
+    all-preview output; an integer, including zero, bounds saved NPZ/figures
+    without changing the cases used for metrics.
     """
     if split not in ("val", "test") or style not in STYLE_TRANSFORMS:
         raise ValueError("Choose a held-out split and a documented RGB transform")
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
         raise ValueError("seed must be a nonnegative integer")
+    if save_previews is not None and (isinstance(save_previews, bool) or not isinstance(save_previews, int) or save_previews < 0):
+        raise ValueError("save_previews must be a nonnegative integer or None")
     from .inference import load_inference, sample_heightmaps
     session = load_inference(checkpoint_path, device)
     config = session["config"]
@@ -119,13 +127,22 @@ def evaluate_style_domain(checkpoint_path, dataset_dir=None, *, split="test", st
     dataset = ImageTerrainDataset(root, split=split, image_size=config["data"]["image_size"], augment=False)
     if tuple(dataset.shape) != (config["data"]["height_size"],)*2:
         raise ValueError("Target height grid differs from checkpoint")
-    indices = balanced_indices(dataset.rows, max_samples)
+    if sample_ids is None:
+        indices = balanced_indices(dataset.rows, max_samples)
+    else:
+        # Shared identity validation, with no model or Torch import.
+        from .unet_evaluation import _requested_indices
+        indices = _requested_indices(dataset.rows, sample_ids)
+    if not indices:
+        raise ValueError("Selected split has no samples")
     steps, guidance = resolve_sampling_request(config, sampling_steps, guidance_scale)
     output = Path(output_dir or Path(checkpoint_path).parent.parent/f"domain_{split}_{style}").resolve()
     request = {"checkpoint_sha256": session["checkpoint_sha256"], "data_fingerprint": fingerprint,
                "split": split, "style_transform": style, "transform_version": TRANSFORM_VERSION,
                "sample_ids": [dataset.rows[i]["sample_id"] for i in indices], "seed": seed,
                "sampling_steps": steps, "guidance_scale": guidance}
+    if save_previews is not None:
+        request["save_previews"] = save_previews
     receipt = output/"domain_evaluation.json"
     if receipt.exists():
         return _verify_cached(output, json.loads(receipt.read_text(encoding="utf-8")), request)
@@ -155,14 +172,15 @@ def evaluate_style_domain(checkpoint_path, dataset_dir=None, *, split="test", st
                          "prediction_change_mae_m": shift,
                          **{"baseline_"+key: value for key, value in base_metrics.items()},
                          **{"altered_"+key: value for key, value in altered_metrics.items()}})
-        stem = f"pair_{position:04d}"
-        np.savez_compressed(output/(stem+".npz"), baseline_m=original, altered_m=changed,
-                            target_m=sample["height_m"].squeeze(), valid_mask=valid,
-                            visible_mask=sample["visible_mask"].squeeze(), extent_m=sample["extent_m"])
-        altered_rgb.save(output/(stem+"_rgb.png"))
-        _save_comparison(output/(stem+".png"), sample, altered_rgb, original, changed, style, base_metrics, altered_metrics)
-        previews.append({"sample_id": row["sample_id"], "figure_path": stem+".png",
-                         "prediction_path": stem+".npz", "altered_image_path": stem+"_rgb.png"})
+        if save_previews is None or position < save_previews:
+            stem = f"pair_{position:04d}"
+            np.savez_compressed(output/(stem+".npz"), baseline_m=original, altered_m=changed,
+                                target_m=sample["height_m"].squeeze(), valid_mask=valid,
+                                visible_mask=sample["visible_mask"].squeeze(), extent_m=sample["extent_m"])
+            altered_rgb.save(output/(stem+"_rgb.png"))
+            _save_comparison(output/(stem+".png"), sample, altered_rgb, original, changed, style, base_metrics, altered_metrics)
+            previews.append({"sample_id": row["sample_id"], "figure_path": stem+".png",
+                             "prediction_path": stem+".npz", "altered_image_path": stem+"_rgb.png"})
     with (output/"per_sample.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(csv_rows[0]))
         writer.writeheader()

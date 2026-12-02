@@ -43,7 +43,7 @@ jobs:
           python scripts/test_data_pipeline.py
           python scripts/test_image_pipeline.py
           python -m unittest discover -s tests -p 'test_collect_run_report.py' -v
-      - name: Run the seven sequential smoke notebooks in actual Jupyter kernels
+      - name: Run the eight sequential smoke notebooks in actual Jupyter kernels
         run: python scripts/validate_image_notebooks.py --execute
       - name: Preserve executed notebooks and reports
         if: always()
@@ -54,4 +54,5 @@ jobs:
             reports/image_notebooks/kernel/
             reports/image_workflow/
             reports/image_geometry/
+            reports/unet_studies/
           if-no-files-found: ignore
