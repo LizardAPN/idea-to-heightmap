@@ -5,11 +5,11 @@
 | Скрипт | Назначение |
 |---|---|
 | `image_pipeline.py` | RGB API: status, data, audit, train, evaluate, generate; пути относительно project root |
-| `collect_run_report.py` | Собирает ограниченный ZIP отчётов текущего корпуса, версий среды и сводки notebooks; без данных, весов, исходных картинок и отправки в сеть |
+| `collect_run_report.py` | Собирает ограниченный ZIP отчётов текущего корпуса и UNet studies; `--include-visuals` добавляет ограниченные prediction NPZ, сравнительные PNG и канонические RGB-копии; без весов, полного корпуса и отправки в сеть |
 | `test_image_pipeline.py` | Новые data/geometry/models/resume/inference tests; skips дают exit 2 без явного data-only флага |
-| `smoke_image_pipeline.py` | Реальное маленькое CPU-обучение и экспорт четырёх RGB-моделей; требует PyTorch |
-| `validate_image_notebooks.py` | Находит семь этапов по registry/metadata; проверяет схему/синтаксис. `--execute` запускает smoke в Jupyter из реальных папок ноутбуков, выключая установку/downloads в копиях |
-| `build_image_notebooks.py` | Пересоздаёт авторские 00–06, сохраняя перенесённые расположения и стабильные cell IDs; пользователю для экспериментов не требуется |
+| `smoke_image_pipeline.py` | Отдельная техническая CPU-проверка четырёх сохранённых RGB-моделей; не является активным UNet study, требует PyTorch |
+| `validate_image_notebooks.py` | Находит восемь этапов 00–07 по registry/metadata; проверяет схему/синтаксис. `--execute` запускает зарегистрированный smoke-маршрут в Jupyter, выключая установку/downloads в копиях |
+| `build_image_notebooks.py` | Пересоздаёт авторские 00–07, сохраняя перенесённые расположения и стабильные cell IDs; пользователю для экспериментов не требуется |
 | `check_environment.py` | Read-only проверка зависимостей и операции CUDA; ошибка при отсутствующей обязательной зависимости |
 | `prepare_local_data.py` | Проверка и подготовка локальных Kartverket GeoTIFF; `--inspect` без записи, `--force` с backup |
 | `train_heightmap.py` | Обучение одного YAML-эксперимента; `--resume` с границы эпохи |
@@ -23,7 +23,13 @@
 
 Каждый CLI имеет `--help`. Последовательный RGB маршрут: [IMAGE_WORKFLOW.md](../docs/IMAGE_WORKFLOW.md). Команды отдельного coarse/anchor baseline: [TRAINING.md](../docs/TRAINING.md). Низкоуровневый `image_pipeline.py train --config ...` выполняет один standalone experiment; для автоматической регистрации набора и выбора следующего этапа используется notebook 04 / `train_suite`.
 
+Первый baseline проходит notebooks 00–06 с UNet по умолчанию. Для следующего цикла готового baseline используется [07_refine_unet.ipynb](../notebooks/07_refine_unet.ipynb) и [UNET_REFINEMENT.md](../docs/UNET_REFINEMENT.md): два контролируемых варианта, общий validation и галерея из папки `data/references/images/` через фиксированный manifest. Study не меняет активную selection. DDPM/LDM/DiT сохраняются, но новые эксперименты по умолчанию их не запускают.
+
+В 05 `MAX_EVAL_SAMPLES=None` означает весь pilot/full validation; test и domain opt-in. Проверенные результаты новой версии смотри в [IMAGE_VALIDATION.md](../docs/IMAGE_VALIDATION.md). Исторический master CI с 119 RGB/39 DEM тестами и семью kernels относится к версии до добавления 07.
+
 Первый локальный запуск и отправляемый отчёт описаны в [LOCAL_RUN_GUIDE.md](../docs/LOCAL_RUN_GUIDE.md). После запуска `python scripts/collect_run_report.py` выведет путь к ZIP в `outputs/run_reports/`; сборщик работает и после частичного сбоя, но не объявляет запуск успешным.
+
+В 07 `ALLOW_MODEL_DOWNLOAD=False` по умолчанию: требуются DINO, уже подготовленный для baseline, и его исходники в кэше. Сборка отчёта с `--include-visuals` локальная; перед передачей ZIP проверь manifest, поскольку в него входят копии пользовательских референсов.
 
 ```bash
 python scripts/check_environment.py --mode all

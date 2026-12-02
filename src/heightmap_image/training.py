@@ -251,9 +251,11 @@ def train_experiment(config, *, resume=False, stop_after_epochs=None):
         raise FileExistsError(f"Run already exists: {output}. Set resume=True or choose a new run name.")
     style_pairs = config["training"].get("style_consistency_weight", 0.) > 0
     train = ImageTerrainDataset(config["data"]["root"], "train", image_size=config["data"]["image_size"],
-                                augment=config["data"]["augment"], seed=config["seed"], return_style_pair=style_pairs)
+                                augment=config["data"]["augment"], seed=config["seed"], return_style_pair=style_pairs,
+                                appearance_policy=config["data"].get("appearance_policy", "legacy"))
     val = ImageTerrainDataset(config["data"]["root"], "val", image_size=config["data"]["image_size"],
-                              augment=False, seed=config["seed"], return_style_pair=style_pairs)
+                              augment=False, seed=config["seed"], return_style_pair=style_pairs,
+                              appearance_policy=config["data"].get("appearance_policy", "legacy"))
     if not len(train) or not len(val):
         raise ValueError("Both training and validation splits must be nonempty")
     expected = (config["data"]["height_size"],) * 2

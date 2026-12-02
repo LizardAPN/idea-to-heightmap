@@ -1,8 +1,8 @@
 # Image → Terrain: последовательный запуск
 
-Основной маршрут проекта — **00 → 01 → 02 → 03 → 04 → 05 → 06**. Настройки корпуса задаются в 00, гиперпараметры обучения — в 04, параметры сравнения — в 05, собственный референс — в 06. Каждый этап читает сохранённые результаты предыдущего; пути не нужно переносить вручную из вывода ячеек.
+Первый baseline проходит **00 → 01 → 02 → 03 → 04 → 05 → 06**. Следующий цикл уже готового baseline — **07_refine_unet**. Активное направление использует только UNet; DDPM/LDM/DiT сохранены, но по умолчанию не запускаются. Настройки корпуса задаются в 00, самостоятельного обучения — в 04, основной оценки — в 05, экспорта — в 06, контролируемого UNet study — в 07. Пути передаются между этапами через проверенные сохранённые артефакты.
 
-Реестр порядка и зависимостей: [notebooks/workflow.json](../notebooks/workflow.json). Описание сетей и формул: [IMAGE_ARCHITECTURES.md](IMAGE_ARCHITECTURES.md). Ответственность модулей и состояния: [PROJECT_ARCHITECTURE.md](PROJECT_ARCHITECTURE.md).
+Реестр восьми notebooks 00–07: [notebooks/workflow.json](../notebooks/workflow.json). Протокол следующего UNet study: [UNET_REFINEMENT.md](UNET_REFINEMENT.md). Описание сетей и формул: [IMAGE_ARCHITECTURES.md](IMAGE_ARCHITECTURES.md). Ответственность модулей и состояния: [PROJECT_ARCHITECTURE.md](PROJECT_ARCHITECTURE.md).
 
 ## 00. Окружение и план
 
@@ -76,21 +76,21 @@ MoGe выключена по умолчанию. Для её включения 
 
 ## 04. Обучение
 
-[04_train_models.ipynb](../notebooks/04_train_models.ipynb) читает текущий corpus/profile и последовательно обучает `unet`, `ddpm`, `ldm`, `dit`. У LDM и DiT сначала обучается TerrainVAE. Реализованы AdamW, warmup/cosine, AMP на CUDA, EMA, gradient accumulation, clipping, early stopping, best/last и RNG resume.
+[04_train_models.ipynb](../notebooks/04_train_models.ipynb) читает текущий corpus/profile и по умолчанию обучает **UNet**. Реализованы AdamW, warmup/cosine, AMP на CUDA, EMA, gradient accumulation, clipping, early stopping, best/last и RNG resume. Другие семейства остаются доступны при явном изменении списка, но не входят в текущий активный цикл. При их отдельном запуске LDM/DiT по-прежнему используют предварительную фазу TerrainVAE.
 
 Параметры обучения редактируются здесь:
 
 ```python
-FAMILIES = ("unet", "ddpm", "ldm", "dit")
+FAMILIES = ("unet",)
 SEEDS = (42,)
-RUN_NAME = "lr1e4_v1"
-CONFIG_OVERRIDES = {"training": {"learning_rate": 1e-4, "epochs": 30}}
-FAMILY_OVERRIDES = {"dit": {"model": {"depth": 6}}}
+RUN_NAME = "baseline"
+CONFIG_OVERRIDES = {}
+FAMILY_OVERRIDES = {}
 ```
 
 Приоритет: профиль → верхние параметры notebook → общие overrides → overrides семейства. Неизвестные ключи отклоняются. Разрешение target должно совпадать с корпусом; RGB DINO делится на 14. Pilot/full требуют явного разрешения скачивания закреплённого DINO или готового локального кеша.
 
-Запуск хранится в `runs/image_<profile>/<corpus_id>/<RUN_NAME>/<family>_seed<seed>/`. Новый набор становится активным: 05 автоматически подхватит его имя. `RUN_STYLE_ABLATION=True` обучает дополнительный DDPM под `<RUN_NAME>_style_consistency`, сохраняя основной run активным.
+Запуск хранится в `runs/image_<profile>/<corpus_id>/<RUN_NAME>/<family>_seed<seed>/`. Новый набор становится активным: 05 автоматически подхватит его имя. Для самостоятельного изменения learning rate или бюджета используй overrides и новый RUN_NAME. Прежний флаг `RUN_STYLE_ABLATION` остаётся выключенным; он предназначен для отдельной DDPM-абляции. Текущие UNet appearance/consistency эксперименты выполняются в 07.
 
 Повторный запуск продолжает **с границы последней завершённой эпохи**. Незавершённая эпоха повторяется. Завершённый run проверяется и переиспользуется. Для изменения семантики конфигурации используй новый `RUN_NAME`; исходные runs сохраняются. Если процесс упал до первого checkpoint и оставил начальные файлы, выбери новый RUN_NAME.
 
@@ -98,13 +98,15 @@ FAMILY_OVERRIDES = {"dit": {"model": {"depth": 6}}}
 
 ## 05. Оценка и выбор модели
 
-[05_evaluate_models.ipynb](../notebooks/05_evaluate_models.ipynb) использует `RUN_SET=None`: это активный эксперимент из 04. Строка задаёт явный другой набор. Связанная style-абляция добавляется при включённом параметре сравнения.
+[05_evaluate_models.ipynb](../notebooks/05_evaluate_models.ipynb) использует `RUN_SET=None`: это активный эксперимент из 04. Строка задаёт явный другой набор. `EVALUATE_FAMILIES=("unet",)` ограничивает оценку UNet, даже если в старом наборе сохранены четыре семейства. `INCLUDE_STYLE_ABLATION=False` по умолчанию.
+
+`MAX_EVAL_SAMPLES=None` теперь означает **весь validation для pilot/full**, а для быстрого smoke — лимит 6. Это изменение прежнего notebook cap=64: охват надо читать из фактических report/CSV. Можно задать явное положительное ограничение для технической проверки.
 
 Сравниваются одинаковые validation sample IDs и seeds; diffusion получает одинаковый sampling budget. Метрики включают MAE/RMSE в метрах, градиент, нормали, видимую/скрытую поверхность. Агрегация даёт равный вес разным Terrain. Лучший случайный sample из нескольких seeds не выбирается.
 
-Доступны image swap, style swap, posterize/warm palette/grayscale/fog. Эти проверки измеряют влияние наблюдаемого входа и контролируемые изменения оформления; они не доказывают перенос на произвольный AI-рисунок. При нескольких training seeds leaderboard показывает отдельные runs, а не автоматически рассчитанный доверительный интервал архитектуры.
+Доступны image swap и style swap. Дополнительные posterize/warm palette/grayscale/fog здесь включаются через `RUN_STYLE_DOMAIN=True`; по умолчанию стоит `False`, расширенный протокол находится в 07. Эти проверки не доказывают перенос на произвольный AI-рисунок. При нескольких training seeds leaderboard показывает отдельные runs, а не автоматически рассчитанный доверительный интервал архитектуры.
 
-Checkpoint выбирается по validation RMSE. При `RUN_FINAL_TEST=True` только выбранная модель оценивается на test. Затем `save_selection` сохраняет выбор вместе с корпусом, run set, SHA256 checkpoint, evaluation ID и фактически использованными sampling settings.
+Checkpoint выбирается по validation RMSE. `RUN_FINAL_TEST=False` по умолчанию: test включается явно после завершения выбора настроек, и тогда проверяется только выбранная модель. `save_selection` сохраняет выбор вместе с корпусом, run set, SHA256 checkpoint, evaluation ID и фактически использованными sampling settings независимо от opt-in test.
 
 Смена корпуса/активного run или изменение байтов checkpoint делает прежнюю selection недействительной. Кеши проверки возвращают актуальные пути после переноса репозитория. Evaluation ID зависит от содержимого и настроек, а не от местоположения папки.
 
@@ -139,11 +141,24 @@ NPY содержит метры. RAW — unsigned 16-bit little-endian на се
 
 Одна картинка не определяет единственную невидимую сторону острова, дно озера или метрический масштаб. У произвольного референса нет автоматически известного target, поэтому reconstruction accuracy не вычисляется. Изменение extent на inference также не доказывает обобщение по масштабу. U-Net детерминирован; различные seeds у него не создают разные формы.
 
+## 07. Следующий цикл готового UNet baseline
+
+[07_refine_unet.ipynb](../notebooks/07_refine_unet.ipynb) использует уже проверенный корпус и завершённый UNet из `BASELINE_RUN`. Подготовку данных и обучение контрольного checkpoint повторять не нужно. `ALLOW_MODEL_DOWNLOAD=False` использует ранее подготовленные исходники и pretrained weights DINO из кэша; при их отсутствии notebook сообщает о недостающей зависимости.
+
+Создаются два кандидата: `appearance` и `appearance_consistency`. Обучаемые части инициализируются заново по тому же seed; pretrained encoder, архитектура, нормализация и корпус сохраняются. Максимальное число эпох и параметры early stopping берутся из фактического baseline config. Это отдельные контролируемые обучения, а не дополнительное дообучение baseline; фактическое число завершённых эпох записывается в history.
+
+Сравнение состоит из полного validation (`MAX_VAL_SAMPLES=None`), разложений по view/style/Terrain, accuracy controls с правильным RGB, RGB другого Terrain и константой из train mean, а также одинаковых appearance shifts на фиксированных IDs. Test в этом цикле не используется. Подробности augmentation, loss и интерпретации: [UNET_REFINEMENT.md](UNET_REFINEMENT.md).
+
+Для внешнего сравнения положи PNG/JPEG/WebP/BMP в `data/references/images/`. При первом запуске создаётся manifest со списком `id/image`, category, notes и физическим extent. SHA исходных файлов вычисляются при сравнении и записываются в его request/receipt. Manifest фиксирует состав галереи: новые файлы не добавляются в benchmark незаметно; изменение bytes создаёт другой comparison. Если изображений нет, external stage явно отмечается как отсутствующий, а обучение и validation остаются доступными. Непарные референсы оцениваются визуально; для них не создаются выдуманные RMSE или автоматический победитель.
+
+Study хранит свои checkpoints, receipts, таблицы, prediction NPZ и reference comparisons. Он **не меняет активную selection** основного workflow. После просмотра можно отдельно решить, какой кандидат использовать; собственные RAW и unity.json доступны у результатов внешнего сравнения. Последняя ячейка собирает локальный run report. Опция visual report включает пользовательские RGB-копии — перед передачей проверь его manifest.
+
 ## Повторный эксперимент и перенос
 
 | Изменение | С какого этапа продолжить |
 |---|---|
 | Только новая картинка/seed генерации | 06 |
+| Готовый baseline: appearance/consistency и внешние референсы | 07; данные и baseline переиспользуются |
 | Только sampling или набор сравнения | 05, затем 06 |
 | Новые гиперпараметры/архитектура/seed обучения | 04 с новым RUN_NAME, затем 05–06 |
 | Другой источник/рецепт/профиль корпуса | 00, затем 01–06 |
@@ -152,6 +167,6 @@ NPY содержит метры. RAW — unsigned 16-bit little-endian на се
 
 Не копируй два активных notebook с одинаковым step ID. Сохраняй данные/runs при переносе проекта; исходный ZIP не содержит больших generated datasets и checkpoints. Старые schema1 workflows читаются; при сохранении записывается schema2. Если старый абсолютный путь недоступен и исходный корень не был записан, система не угадывает другой датасет — повтори 02 и регистрацию результатов.
 
-CLI `python scripts/image_pipeline.py status` показывает готовность и следующий обязательный этап без загрузки модели. Формат/синтаксис и реальное kernel execution проверяются `scripts/validate_image_notebooks.py`. Его `--execute` требует smoke/procedural/numpy defaults, выключает установку и model downloads только в копиях и использует уже подготовленное окружение. Это помогает избежать случайного запуска full при технической проверке.
+CLI `python scripts/image_pipeline.py status` показывает готовность основного workflow без загрузки модели; готовность отдельного study 07 описывается его receipts. Формат/синтаксис восьми notebooks и режим kernel execution проверяются `scripts/validate_image_notebooks.py`. Его `--execute` требует smoke/procedural/numpy defaults, выключает установку и model downloads только в копиях и использует уже подготовленное окружение. Факт выполнения нового маршрута и ограничения зафиксированы в IMAGE_VALIDATION; исторические семь kernels прежнего master не являются проверкой нового 07.
 
 Heightmap не описывает навесы, внутренние пещеры, игровые объекты, лес или воду. Независимые карты также не образуют бесшовные тайлы автоматически. Подтверждённые проверки текущей версии перечислены отдельно в [IMAGE_VALIDATION.md](IMAGE_VALIDATION.md).

@@ -11,6 +11,8 @@ import re
 
 import yaml
 
+from .appearance import validate_appearance_policy
+
 DINO_REVISION = "7764ea0f912e53c92e82eb78a2a1631e92725fc8"
 FAMILIES = ("unet", "ddpm", "ldm", "dit")
 PROFILES = ("smoke", "pilot", "full")
@@ -123,6 +125,9 @@ def validate_config(config):
         _positive(t[k], f"training.{k}", zero=True)
     if not isinstance(t["amp"], bool) or not isinstance(c["data"]["augment"], bool):
         raise ValueError("training.amp and data.augment must be booleans")
+    # Do not insert a default key into historical configs: their checkpoint
+    # fingerprints must remain valid after this optional augmentation is added.
+    validate_appearance_policy(c["data"].get("appearance_policy", "legacy"))
     for k in ("limit_train_batches", "limit_val_batches"):
         if t[k] is not None:
             _positive(t[k], f"training.{k}", integer=True)
@@ -189,6 +194,8 @@ def config_fingerprint(config):
     c["encoder"].pop("local_repo", None)
     c["encoder"].pop("allow_download", None)
     c["encoder"].pop("weights_path", None)
+    if c["data"].get("appearance_policy", "legacy") == "legacy":
+        c["data"].pop("appearance_policy", None)
     return hashlib.sha256(json.dumps(c, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
@@ -208,7 +215,8 @@ def apply_overrides(config, overrides=None):
         if section not in allowed or not isinstance(values, dict):
             raise ValueError(f"Unknown or invalid override section: {section}")
         for key, value in values.items():
-            if key not in result[section] and (section, key) != ("encoder", "weights_path"):
+            optional = {("encoder", "weights_path"), ("data", "appearance_policy")}
+            if key not in result[section] and (section, key) not in optional:
                 raise ValueError(f"Unknown experiment setting: {section}.{key}")
             if (section, key) == ("data", "root"):
                 raise ValueError("Select the corpus plan in 00_environment and build it in 02_build_dataset")

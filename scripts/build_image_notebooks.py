@@ -469,9 +469,9 @@ print("Следующий этап:", notebook_path(ROOT, "train_models"))'''),
 
 **Вход:** проверенный корпус из 02; рекомендуемая проверка геометрии в 03. **Результат:** конфигурации, история и best/last checkpoints выбранного `RUN_NAME`.
 
-Последовательно обучаются regression U-Net, pixel DDPM, latent U-Net и latent DiT. LDM/DiT автоматически проходят этап TerrainVAE. Smoke проверяет соединение компонентов и не предназначен для качественных островов.'''),
+По умолчанию обучается только regression UNet. DDPM, LDM и DiT доступны через явный `FAMILIES`, но их эксперименты пока приостановлены. Smoke проверяет соединение компонентов и не предназначен для качественных островов. Для улучшения уже готового baseline переходи к 07.'''),
             bootstrap("train_models"),
-            code(r'''FAMILIES = ("unet", "ddpm", "ldm", "dit")
+            code(r'''FAMILIES = ("unet",)             # активное направление; другие семьи доступны явно
 SEEDS = (42,)                  # для повторяемости исследования позже (42, 43, 44)
 DEVICE = "auto"
 ALLOW_MODEL_DOWNLOAD = True   # pilot/full: явное разрешение скачать pinned DINOv2 и веса
@@ -517,7 +517,7 @@ Loss разных семейств нельзя ранжировать межд�
 plt.show()'''),
             md(r'''## 4. Дополнительный эксперимент: устойчивость к стилю
 
-При RUN_STYLE_ABLATION=True отдельно обучается DDPM с одинаковыми noisy terrain, timestep и dropout-mask для двух стилей одной геометрии. Это добавляет реальные вычисления, а не меняет только название эксперимента. Дальше 05 по умолчанию добавит этот набор к выбранному RUN_NAME, если он существует; набор также доступен по checkpoint_sets[f"{RUN_NAME}_style_consistency"].'''),
+При RUN_STYLE_ABLATION=True отдельно обучается DDPM с одинаковыми noisy terrain, timestep и dropout-mask для двух стилей одной геометрии. Этот прежний эксперимент выключен по умолчанию; активная UNet-абляция находится в 07. Для явного включения DDPM-набора в 05 нужны `INCLUDE_STYLE_ABLATION=True` и `ddpm` в `EVALUATE_FAMILIES`. Набор доступен по checkpoint_sets[f"{RUN_NAME}_style_consistency"].'''),
             code(r'''if RUN_STYLE_ABLATION:
     import copy
     style_overrides = copy.deepcopy(CONFIG_OVERRIDES)
@@ -540,17 +540,18 @@ print("Следующий этап:", notebook_path(ROOT, "evaluate_models"))'''
 
 **Вход:** завершённые checkpoints из 04. **Результат:** общие метрики, diagnostics и проверенный выбор модели для отдельного этапа генерации 06.
 
-По умолчанию берётся активный `RUN_NAME` из обучения. Все модели сравниваются на одинаковых validation-изображениях и seed; выбранный checkpoint затем оценивается на test. Выбор сохраняется вместе с fingerprint корпуса, SHA checkpoint и параметрами sampling.'''),
+По умолчанию берётся UNet из активного `RUN_NAME`. Выбранные семейства сравниваются на одинаковых validation-изображениях и seed; test включается отдельно после выбора эксперимента. Выбор сохраняется вместе с fingerprint корпуса, SHA checkpoint и параметрами sampling.'''),
             bootstrap("evaluate_models"),
             code(r'''RUN_SET = None                    # None: активный RUN_NAME из 04; строка: явный выбор
-INCLUDE_STYLE_ABLATION = True
+INCLUDE_STYLE_ABLATION = False
+EVALUATE_FAMILIES = ("unet",)      # остальные checkpoints сохраняются, но здесь не оцениваются
 DEVICE = "auto"
 EVALUATION_SEEDS = (101,)
-MAX_EVAL_SAMPLES = None            # 6 для smoke, до 64 для pilot/full
+MAX_EVAL_SAMPLES = None            # весь val для pilot/full; 6 для быстрого smoke
 SAMPLING_STEPS = None              # из профиля; общий бюджет для diffusion
 GUIDANCE_SCALE = None              # из профиля
-RUN_FINAL_TEST = True
-RUN_STYLE_DOMAIN = True
+RUN_FINAL_TEST = False             # включить один раз после выбора эксперимента
+RUN_STYLE_DOMAIN = False           # расширенная проверка внешнего вида — в 07
 DOMAIN_SPLIT = "val"               # test только для окончательного анализа''', tags=['parameters']),
             code(r'''from heightmap_image.workflow import load_workflow, get_checkpoints, save_selection
 from heightmap_image.evaluation import evaluate_experiment, compare_experiments
@@ -561,8 +562,9 @@ import hashlib
 set_plot_style()
 workflow = load_workflow(ROOT)
 resolved_run_set = RUN_SET or workflow.get("active_run_name")
-checkpoints = get_checkpoints(ROOT, run_set=RUN_SET, include_style_ablation=INCLUDE_STYLE_ABLATION)
-max_samples = (6 if workflow["profile"] == "smoke" else 64) if MAX_EVAL_SAMPLES is None else MAX_EVAL_SAMPLES
+checkpoints = get_checkpoints(ROOT, run_set=RUN_SET, include_style_ablation=INCLUDE_STYLE_ABLATION,
+                              families=EVALUATE_FAMILIES)
+max_samples = (6 if workflow["profile"] == "smoke" else None) if MAX_EVAL_SAMPLES is None else MAX_EVAL_SAMPLES
 evaluation_id = hashlib.sha256(json.dumps({
     "data_fingerprint": workflow["dataset_fingerprint"], "seeds": EVALUATION_SEEDS,
     "max_samples": max_samples, "steps": SAMPLING_STEPS, "guidance": GUIDANCE_SCALE,
@@ -615,7 +617,7 @@ if RUN_FINAL_TEST:
     from IPython.display import display, Image as DisplayImage
     for style in STYLE_TRANSFORMS:
         domain_report = evaluate_style_domain(selected_checkpoint, workflow["dataset_dir"],
-            split=DOMAIN_SPLIT, style=style, max_samples=min(max_samples, 8),
+            split=DOMAIN_SPLIT, style=style, max_samples=8 if max_samples is None else min(max_samples, 8),
             seed=EVALUATION_SEEDS[0], device=DEVICE,
             sampling_steps=SAMPLING_STEPS, guidance_scale=GUIDANCE_SCALE,
             output_dir=Path(selected_checkpoint).parent.parent / "evaluation" / evaluation_id / f"domain_{DOMAIN_SPLIT}_{style}")
@@ -715,7 +717,144 @@ print("Экспорт:", export_dir)'''),
 
 В папке каждого seed находятся `height_m.npy`, `heightmap.raw`, `unity.json` и `preview.png`. В Unity RAW импортируется с Depth=16 bit, Byte Order=Windows, без дополнительного Flip Vertically. Размер X/Z, высота Y и положение Terrain по Y берутся из `unity.json`.
 
-Высотная карта не содержит навесов, пещер, леса, воды или игровых объектов. Для следующего эксперимента с тем же корпусом вернись в 04 и задай новый RUN_NAME; для другого корпуса начни с плана 00.'''),
+Высотная карта не содержит навесов, пещер, леса, воды или игровых объектов. Следующий цикл для готового UNet baseline — **07_refine_unet**: внешний вид, согласованность стилей и собственные референсы. Для другого корпуса начни с плана 00.'''),
+        ],
+        'refine_unet': [
+            md(r'''# 07 · UNet: от синтетического baseline к внешним изображениям
+
+**Вход:** завершённый UNet baseline из 04 и тот же корпус. **Результат:** отдельные эксперименты с appearance augmentation и style consistency, полная validation, проверка обусловленности RGB и сравнение внешних референсов с экспортом Unity.
+
+Для уже выполненного pilot достаточно запустить этот notebook. Существующий baseline остаётся контрольной моделью. Новые модели обучаются с той же архитектурой, seed и максимальным бюджетом эпох; меняются только аугментации и регуляризация. Early stopping может изменить фактическое число обновлений — оно записывается в history. Это обучение с исходной инициализации decoder, **не fine-tuning из обученного baseline**.
+
+Сначала проверяем перенос формы между оформлениями. По одному художественному RGB нельзя однозначно восстановить скрытый рельеф или реальный метрический масштаб; результат — кандидат Terrain заданного размера. Полезность новых настроек устанавливается после выполнения, заранее улучшение не заявляется.'''),
+            bootstrap("refine_unet"),
+            md(r'''## 1. Настройки следующего эксперимента
+
+`appearance` включает только изменения внешнего вида. `appearance_consistency` добавляет существующий парный MSE между прогнозами одного Terrain и камеры в разных стилях. Для первого короткого запуска можно оставить один вариант; по умолчанию сравниваются оба. Остальные семейства в этом этапе не загружаются.
+
+Свои PNG/JPEG/WebP/BMP положи в `data/references/images/`. Notebook создаст manifest при первом запуске и задаст всем найденным изображениям выбранный ниже размер участка. Существующий manifest сохраняется; индивидуальные extent/category можно отредактировать в нём. Если картинок пока нет, обучение и validation выполнятся, а внешняя проверка получит явный статус пропуска.'''),
+            code(r'''BASELINE_RUN = "baseline"
+SEED = 42
+EXPERIMENT_TAG = "v1"
+VARIANTS = ("appearance", "appearance_consistency")
+CONSISTENCY_WEIGHT = 0.1            # стартовая абляция, не найденный оптимум
+DEVICE = "auto"
+ALLOW_MODEL_DOWNLOAD = False       # использует DINO, уже закэшированный для baseline
+RUN_TRAINING = True                # завершённые совместимые run переиспользуются
+MAX_VAL_SAMPLES = None             # None = весь validation без скрытого cap
+DIAGNOSTIC_SAMPLES = 48             # разнообразные Terrain, ракурсы и стили
+RUN_CONTROLS = True
+RUN_DOMAIN = True
+EVALUATION_ATTEMPT = "v1"          # после прерванной оценки: v2; training runs сохраняются
+REFERENCE_ATTEMPT = "v1"           # после прерванного reference inference: v2
+REFERENCES_MANIFEST = ROOT / "data/references/manifest.json"
+REFERENCE_IMAGES_DIR = ROOT / "data/references/images"
+REFERENCE_EXTENT_M = None          # None = заданный размер корпуса; не оценка масштаба по RGB
+UNITY_RESOLUTION = None            # исходная сетка + интерполяция к 2^n+1, без новых деталей
+INCLUDE_VISUALS_IN_REPORT = True    # локальный ZIP с prediction NPZ и копиями RGB-референсов''', tags=['parameters']),
+            code(r'''from heightmap_image.unet_study import (
+    plan_unet_study, train_unet_study, study_checkpoints,
+    evaluate_unet_study, plot_unet_study, reference_attempt_root, validate_study_attempt,
+)
+from heightmap_image.references import create_reference_manifest, compare_unet_references
+from heightmap_image.workflow import load_workflow
+from heightmap_image.plots import set_plot_style
+import matplotlib.pyplot as plt
+set_plot_style()
+plan = plan_unet_study(ROOT, baseline_run=BASELINE_RUN, seed=SEED,
+    tag=EXPERIMENT_TAG, variants=VARIANTS, consistency_weight=CONSISTENCY_WEIGHT,
+    device=DEVICE, allow_model_download=ALLOW_MODEL_DOWNLOAD)
+validate_study_attempt(EVALUATION_ATTEMPT)
+validate_study_attempt(REFERENCE_ATTEMPT)
+workflow = load_workflow(ROOT)
+reference_extent = float(workflow["extent_m"] if REFERENCE_EXTENT_M is None else REFERENCE_EXTENT_M)
+reference_suite = create_reference_manifest(REFERENCES_MANIFEST, REFERENCE_IMAGES_DIR,
+                                           extent_m=reference_extent, category="unlabelled")
+print("Study:", plan["study_id"], "corpus:", plan["request"]["dataset_fingerprint"][:12])
+print("Попытка оценки:", EVALUATION_ATTEMPT, "попытка референсов:", REFERENCE_ATTEMPT)
+for name, model in plan["models"].items():
+    c = model["config"]
+    print(name, {"run": model["run_name"], "epochs": c["training"]["epochs"],
+                 "policy": c["data"].get("appearance_policy", "legacy"),
+                 "style_weight": c["training"]["style_consistency_weight"]})
+print("Внешние референсы:", reference_suite["status"],
+      "requested extent:", reference_extent, "m")'''),
+            md(r'''## 2. Посмотреть фактическую аугментацию
+
+Проверяем только RGB: heightmap, камера и маски остаются неизменными. Crop, rotation и случайный perspective warp здесь не применяются. Входы validation/test остаются исходными. Визуальная вариативность сама по себе ещё не доказывает устойчивость модели.'''),
+            code(r'''from heightmap_image.data import ImageTerrainDataset
+sample_config = next(model["config"] for name, model in plan["models"].items() if name != "baseline")
+training_preview = ImageTerrainDataset(plan["dataset_dir"], split="train",
+    image_size=sample_config["data"]["image_size"], augment=True, seed=SEED,
+    appearance_policy="appearance_v1", return_style_pair=True)
+fig, axes = plt.subplots(3, 3, figsize=(10, 9), constrained_layout=True)
+for row_index in range(3):
+    index = min(row_index * 7, len(training_preview) - 1)
+    training_preview.set_epoch(row_index + 1)
+    clean = training_preview.numpy_sample(index)
+    changed = training_preview.numpy_training_sample(index)
+    for ax, array, title in zip(axes[row_index],
+        (clean["image"], changed["image"], changed["paired_image"]),
+        ("Исходный RGB", "Train RGB", "Другой стиль той же геометрии")):
+        ax.imshow(array.transpose(1, 2, 0)); ax.set_title(title); ax.set_axis_off()
+plt.show()
+del training_preview'''),
+            md(r'''## 3. Обучить два варианта UNet
+
+Baseline не обучается повторно. Совместимый завершённый вариант переиспользуется, незавершённый продолжается с epoch checkpoint. При изменении гиперпараметров выбери новый `EXPERIMENT_TAG`. Истории с разными consistency weights нельзя напрямую ранжировать по val loss: эта регуляризация входит в существующий validation objective; сравнение ниже использует независимые метрики высоты.'''),
+            code(r'''if RUN_TRAINING:
+    training_report = train_unet_study(plan)
+    print("Статус:", training_report["status"])
+checkpoints = study_checkpoints(plan)
+print("UNet checkpoints:", list(checkpoints))'''),
+            md(r'''## 4. Полный validation и проверки использования RGB
+
+Все модели оцениваются на одинаковом полном val при `MAX_VAL_SAMPLES=None`. Дополнительная подвыборка распределяется по Terrain, view и style. Проверки сравнивают правильный RGB, RGB другого Terrain и постоянную карту из среднего **train**. Отдельно оцениваются grayscale/fog/posterize/warm palette. Test в этом цикле не используется.
+
+Если оценка прервалась и повтор сообщает об incomplete output, поменяй только `EVALUATION_ATTEMPT`, например на `v2`, и повтори ячейку параметров и оценку (или весь notebook). Новый каталог оценки не затронет training runs; прежние частичные файлы сохраняются. При неизменной попытке завершённые проверенные результаты переиспользуются. Метки попыток: 1–32 латинские буквы/цифры/`_`/`-`, первый символ — буква или цифра.'''),
+            code(r'''evaluation = evaluate_unet_study(plan, device=DEVICE, max_samples=MAX_VAL_SAMPLES,
+    diagnostic_samples=DIAGNOSTIC_SAMPLES, seed=101, save_predictions=3,
+    run_controls=RUN_CONTROLS, run_domain=RUN_DOMAIN, attempt=EVALUATION_ATTEMPT)
+for name, item in evaluation["models"].items():
+    print(name, {"mae_m": item["metrics"]["mae_m"], "rmse_m": item["metrics"]["rmse_m"],
+                 "coverage": item["breakdown"]["coverage"]})
+    if item["controls"]:
+        print("  controls RMSE:", {key: value["rmse_m"] for key, value in item["controls"]["metrics"].items()})
+plot_unet_study(evaluation)
+plt.show()
+print("Лучший по clean val:", evaluation["best_by_clean_val_rmse"])
+print("Отчёт:", evaluation["output_dir"])'''),
+            md(r'''## 5. Собственные фотографии и стилизованные референсы
+
+Каждая модель получает одно и то же изображение и заданный физический extent. Сохраняются оригинал, фактический model input, NPY, Unity RAW, metadata и сравнительное изображение с общей шкалой высот. Для этих картинок нет эталонных высот, поэтому MAE/RMSE и автоматический победитель не вычисляются.
+
+Смотри на крупную композицию, расположение возвышенностей/впадин, береговую линию, пригодность формы для дальнейшего редактирования и стабильность при смене оформления. Наличие леса, озера и воды на RGB не означает, что модель автоматически создаст эти объекты в Unity.
+
+Если inference или экспорт референсов прервался, поменяй только `REFERENCE_ATTEMPT` на новую метку и повтори ячейку параметров и этот этап. `EXPERIMENT_TAG` и `EVALUATION_ATTEMPT` менять не требуется: модели и validation сохраняются, частичные reference outputs остаются в предыдущем каталоге.'''),
+            code(r'''reference_output = reference_attempt_root(plan, attempt=REFERENCE_ATTEMPT)
+reference_report = compare_unet_references(checkpoints, REFERENCES_MANIFEST,
+    reference_output, device=DEVICE, seed=SEED, unity_resolution=UNITY_RESOLUTION)
+print("Внешняя проверка:", reference_report["status"])
+if reference_report["status"] == "complete":
+    from IPython.display import display, Image as DisplayImage
+    for item in reference_report["previews"][:6]:
+        display(DisplayImage(filename=str(Path(reference_report["output_dir"]) / item["figure_path"])))
+    print("Все результаты:", reference_report["output_dir"])
+    print("Шаблон ручной оценки:",
+          (Path(reference_report["output_dir"]) / reference_report["review_template_path"]).resolve())
+else:
+    print("Добавь изображения в data/references/images/ и повтори preflight и эту ячейку; обучение переиспользуется.")'''),
+            md(r'''## 6. Сохранить результат для разбора
+
+Сохрани notebook, затем выполни последнюю ячейку. Архив включает конфиги/истории, CSV/JSON, небольшие prediction NPZ и сравнительные PNG, но не веса. Он создаётся локально и никуда автоматически не отправляется. Внешние изображения и результаты попадают в архив в пределах лимитов collector; просматривай состав перед отправкой.
+
+Прислать: архив и 2–3 референса, где сравнение особенно удачное или неудачное. Выбор по clean val — лишь один критерий; adoption нового checkpoint выполняется после разбора качества и внешних примеров. Активный baseline этим notebook не подменяется.'''),
+            code(r'''import subprocess
+command = [sys.executable, str(ROOT / "scripts/collect_run_report.py")]
+if INCLUDE_VISUALS_IN_REPORT:
+    command.append("--include-visuals")
+subprocess.run(command, cwd=ROOT, check=True)
+print("Сохрани этот notebook с выводами. Новые архивы находятся в outputs/run_reports/.")'''),
         ],
     }
 

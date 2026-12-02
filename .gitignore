@@ -83,11 +83,14 @@ uv.lock
 *.safetensors
 
 # Generated perspective-image corpora, references and notebook verification.
-/data/references/
+/data/references/*
+!/data/references/README.md
+!/data/references/manifest.example.json
 /reports/image_workflow/
 /reports/image_notebooks/
 /reports/image_geometry/
 /reports/sequential_notebooks/
+/reports/unet_studies/
 /unity/TerrainDataset/Library/
 /unity/TerrainDataset/Temp/
 /unity/TerrainDataset/Logs/

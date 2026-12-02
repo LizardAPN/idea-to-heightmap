@@ -299,7 +299,7 @@ def _check_dataset_plan(workflow, plan):
         raise ValueError("Prepared DEM/procedural source differs from the plan; rerun 02_build_dataset")
 
 
-def get_checkpoints(root=None, run_set=None, include_style_ablation=True):
+def get_checkpoints(root=None, run_set=None, include_style_ablation=True, families=None):
     """Return current artifact paths; by default evaluate the active training run."""
     workflow = load_workflow(root)
     selected = run_set or workflow.get("active_run_name")
@@ -314,6 +314,15 @@ def get_checkpoints(root=None, run_set=None, include_style_ablation=True):
         if extra is None and selected == "baseline":
             extra = sets.get("style_consistency", {})
         result.update({"style_" + key: value for key, value in (extra or {}).items()})
+    if families is not None:
+        families = tuple(families)
+        if not families or len(set(families)) != len(families) or any(f not in FAMILIES for f in families):
+            raise ValueError("families must be a nonempty unique subset of unet, ddpm, ldm, dit")
+        result = {name: path for name, path in result.items()
+                  if any(name.startswith(f"{family}_seed") or name.startswith(f"style_{family}_seed")
+                         for family in families)}
+        if not result:
+            raise FileNotFoundError(f"No checkpoints for selected families {families} in {selected}")
     for name, path in result.items():
         if not Path(path).is_file():
             raise FileNotFoundError(f"Checkpoint {name} is missing: {path}. Restore the run or rerun 04_train_models")
