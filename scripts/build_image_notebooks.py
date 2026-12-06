@@ -857,6 +857,7 @@ subprocess.run(command, cwd=ROOT, check=True)
 print("Сохрани этот notebook с выводами. Новые архивы находятся в outputs/run_reports/.")'''),
         ],
         'geometry_detail': geometry_detail_cells(),
+        'island_generalization': island_generalization_cells(),
     }
 
 
@@ -1016,6 +1017,108 @@ if INCLUDE_VISUALS_IN_REPORT:
     command.append("--include-visuals")
 subprocess.run(command, cwd=ROOT, check=True)
 print("Сохрани notebook с выводами. Архив: outputs/run_reports/.")'''),
+    ]
+
+
+def island_generalization_cells():
+    return [
+        md("""# 09 · Обобщение UNet на разных островах
+
+Один **Run All** создаёт корпус, обучает пять моделей, сравнивает их на общей validation и собирает результаты. При готовом 08 открой этот ноутбук в прежнем kernel. Подробный протокол расположен в `docs/ISLAND_GENERALIZATION.md`. Для проверки качества нужен профиль pilot. Smoke проверяет соединение этапов на маленькой CNN."""),
+        bootstrap("island_generalization"),
+        code('''PROFILE = None                  # унаследовать профиль 08 или основного workflow
+DEVICE = "auto"
+INCLUDE_PREVIOUS = True        # присоединить готовые веса и validation этапа 08
+ALLOW_MODEL_DOWNLOAD = False
+ENCODER_LOCAL_REPO = None      # при переносе можно указать новый локальный checkout DINO
+ENCODER_WEIGHTS_PATH = None
+RENDER_WORKERS = 2             # 1–4
+ATTEMPT = "v1"''', tags=["parameters"]),
+        md("""## 1. Проверить окружение и условия сравнения
+
+У всех пяти моделей одинаковые исходные RGB, seed, размер сетки и число доступных шагов. Архивные кандидаты имеют собственный бюджет и статистики нормализации."""),
+        code('''from heightmap_image.island_generalization import (
+    plan_island_generalization, preflight_island_generalization, prepare_island_generalization,
+    train_island_generalization, evaluate_island_generalization, reference_island_generalization,
+)
+from html import escape
+from IPython.display import HTML, Image as DisplayImage, display
+
+def show_rows(rows, fields):
+    def cell(value):
+        return escape(f"{value:.4f}" if isinstance(value, float) else str(value if value is not None else "—"))
+    header = "".join(f"<th>{cell(k)}</th>" for k in fields)
+    body = "".join("<tr>" + "".join(f"<td>{cell(row.get(k))}</td>" for k in fields) + "</tr>" for row in rows)
+    display(HTML(f"<table><thead><tr>{header}</tr></thead><tbody>{body}</tbody></table>"))
+
+plan = plan_island_generalization(ROOT, profile=PROFILE, device=DEVICE, include_previous=INCLUDE_PREVIOUS,
+    allow_model_download=ALLOW_MODEL_DOWNLOAD, encoder_local_repo=ENCODER_LOCAL_REPO, encoder_weights_path=ENCODER_WEIGHTS_PATH)
+print("Профиль:", plan["profile"], " / ID:", plan["study_id"])
+print("Варианты:", ", ".join(plan["models"]), " / архивные:", list(plan["historical"]))
+print(preflight_island_generalization(plan))'''),
+        md("""## 2. Создать корпус и проверить покрытие
+
+В pilot основной корпус содержит 600 островов. В независимом validation каждый из 48 островов имеет четыре ракурса и четыре стиля. Стиль screenprint добавлен только в диагностический корпус. В данных ниже показаны фактические статистики по островам выбранного запуска."""),
+        code('''data = prepare_island_generalization(plan, render_workers=RENDER_WORKERS)
+print("Нормализация высот для обучения:", data["normalization"])
+print(json.dumps(data["terrain_coverage"], ensure_ascii=False, indent=2))
+print("Фиксированные наборы:", list(data["benchmarks"]))'''),
+        code('''import numpy as np
+import matplotlib.pyplot as plt
+from PIL import Image
+from heightmap_image.data import load_records
+
+source = Path(data["datasets"]["challenge"]["path"])
+rows = load_records(source, "val")
+near = next(r for r in rows if r["style_id"] == "natural" and r["camera"]["distance_role"] == "near")
+far = next(r for r in rows if r["terrain_id"] == near["terrain_id"] and r["style_id"] == "natural"
+           and r["camera"]["camera_pair_id"] == near["camera"]["camera_pair_id"] and r["camera"]["distance_role"] == "far")
+assert near["height_sha256"] == far["height_sha256"]
+fig, axes = plt.subplots(1, 3, figsize=(11, 3))
+for ax, row, title in zip(axes[:2], [near, far], ["Близкая камера", "Дальняя камера"]):
+    with Image.open(source / row["rgb_path"]) as im:
+        ax.imshow(np.asarray(im))
+    ax.set_title(title)
+with np.load(source / near["height_path"]) as target:
+    heat = axes[2].imshow(target["height_m"].squeeze(), cmap="terrain")
+fig.colorbar(heat, ax=axes[2], label="м")
+axes[2].set_title("Общая карта высот")
+for ax in axes:
+    ax.axis("off")
+plt.show()'''),
+        md("""## 3. Обучить пять вариантов
+
+Mixed задаёт контроль. Styled добавляет стилизацию, fusion — промежуточные признаки, water — потери для воды. Joint объединяет оба изменения поверх styled. Для сравнения берётся EMA последней запланированной эпохи. Завершённые эпохи можно переиспользовать после перезапуска."""),
+        code('''trained = train_island_generalization(plan)
+print(trained["status"])
+for name, entry in trained["models"].items():
+    print(name, entry["result"].get("epoch"), entry["checkpoint_sha256"][:12])'''),
+        md("""## 4. Сравнить качество
+
+Ошибки в метрах, береговой F1, озёра и связь бухт с морем считаются на тех же островах для каждого кандидата. Для метрик с редкими объектами проверяй покрытие. Парные интервалы получаются повторной выборкой целых островов."""),
+        code('''evaluation = evaluate_island_generalization(plan, attempt=ATTEMPT, device=DEVICE)
+summary = evaluation["summary"]
+rows = [{**r, "lake_n": r["coverage"]["lake_recall"]["terrains"]} for r in summary["rows"]]
+show_rows(rows, ["suite", "candidate", "terrain_count", "rmse_m", "shoreline_f1", "land_fraction_bias",
+                 "lake_recall", "lake_precision", "lake_n", "bay_ocean_recall"])
+show_rows([r for r in summary["paired"] if r["metric"] in ("rmse_m", "shoreline_f1", "lake_recall")],
+          ["suite", "contrast", "metric", "delta", "ci95", "terrain_count"])'''),
+        code('''show_rows([r for r in summary["camera_pairs"] if r["pair_count"]],
+          ["suite", "candidate", "pair_count", "terrain_count", "far_minus_near", "mean_absolute_drift"])
+style_rows = [r for r in summary["breakdown"] if r["suite"] == "crossed" and r["field"] == "style_id"
+              and r["value"] in ("natural", "screenprint")]
+show_rows(style_rows, ["candidate", "value", "terrain_count", "rmse_m", "shoreline_f1", "land_fraction_bias"])'''),
+        md("""## 5. Проверить свои изображения и сохранить результаты
+
+Положи игровые RGB в `data/references/images/` перед запуском. Галерея помогает вручную оценить положение хребта, форму озера и выход бухты. Последняя ячейка положит ZIP с отчётом и изображениями сравнений в `outputs/run_reports/`."""),
+        code('''refs = reference_island_generalization(plan, attempt=ATTEMPT, device=DEVICE)
+print(refs["status"])
+for row in refs.get("previews", [])[:4]:
+    display(DisplayImage(filename=str(Path(refs["output_dir"]) / row["figure_path"])))'''),
+        code('''import subprocess
+subprocess.run([sys.executable, str(ROOT / "scripts/collect_run_report.py"), "--island-generalization",
+                "--include-visuals"], cwd=ROOT, check=True)
+print("Для разбора результата сохрани этот ноутбук с выводами и ZIP из outputs/run_reports/.")'''),
     ]
 
 

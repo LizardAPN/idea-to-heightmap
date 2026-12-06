@@ -142,6 +142,28 @@ class RunReportTests(unittest.TestCase):
             'data': 'data/processed/geometry_detail/pilot/' + pointer['data_id'],
         }
 
+    def test_stage09_collects_requested_study_and_excludes_unrelated_results(self):
+        pointer, old = self.detail_scope()
+        self.put(old['reports'] + '/evaluation.json', {"stage": 8})
+        pointer["protocol"] = "island_generalization_v1"
+        self.put('runs/island_generalization/latest.json', pointer)
+        prefix = old['reports'].replace('geometry_detail', 'island_generalization')
+        self.put(prefix + '/v1/evaluation.json', {"stage": 9})
+        self.put(prefix + '/v1/crossed/joint/per_sample.csv', 'sample_id,terrain_id')
+        self.put(prefix + '/v1/weights.pt', 'weights')
+        report = collector.collect(self.root, Path('outputs/islands.zip'), island_generalization=True)
+        with zipfile.ZipFile(report["archive"]) as archive:
+            self.assertIsNone(archive.testzip())
+            manifest = json.loads(archive.read("run_report.json"))
+            self.assertEqual(manifest["scope"], "island_generalization")
+            self.assertEqual(manifest["island_generalization_study"]["study_id"], pointer["study_id"])
+            self.assertIn(prefix + '/v1/evaluation.json', archive.namelist())
+            self.assertIn(prefix + '/v1/crossed/joint/per_sample.csv', archive.namelist())
+            self.assertNotIn(old['reports'] + '/evaluation.json', archive.namelist())
+            self.assertFalse(any(x.endswith(".pt") for x in archive.namelist()))
+        with self.assertRaises(ValueError):
+            collector.collect(self.root, Path('outputs/invalid.zip'), island_generalization=True, geometry_detail=True)
+
     def test_geometry_detail_collects_only_the_requested_study_and_data_identity(self):
         pointer, scope = self.detail_scope()
         expected = {

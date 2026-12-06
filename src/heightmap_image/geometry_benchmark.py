@@ -352,6 +352,20 @@ def verify_geometry_evaluation(report, *, output_dir=None, request=None):
                                            water_level_m=None if math.isnan(water_level) else water_level,
                                            boundary_tolerance_m=benchmark_request["boundary_tolerance_m"]))
             row = lookup[preview["sample_id"]]
+            if bound.get("water_topology") == "v1":
+                from .island_water import water_topology_metrics
+                water = water_topology_metrics(prediction, arrays["target_m"], arrays["valid_mask"],
+                    extent_m=float(arrays["extent_m"]), water_level_m=None if math.isnan(water_level) else water_level)
+                for key, value in water.items():
+                    saved = row[key]
+                    if value is None:
+                        matches = saved == ""
+                    elif isinstance(value, str):
+                        matches = saved == value
+                    else:
+                        matches = math.isclose(float(value), float(saved), abs_tol=1e-7)
+                    if not matches:
+                        raise ValueError(f"Cached preview water metric differs: {key}")
             for key in METRICS:
                 if actual[key] is None:
                     if row[key] is not None:
@@ -364,7 +378,7 @@ def verify_geometry_evaluation(report, *, output_dir=None, request=None):
 
 def evaluate_geometry_benchmark(checkpoint_path, benchmark, *, training_dataset_dir=None,
                                 dataset_dir=None, output_dir, candidate_name=None, device="auto",
-                                allow_test=False, save_predictions=6, seed=101):
+                                allow_test=False, save_predictions=6, seed=101, water_topology=False, local_dino_repo=None):
     """Evaluate one UNet on the immutable common physical benchmark grid.
 
     Different training corpus fingerprints are accepted only through this
@@ -379,7 +393,8 @@ def evaluate_geometry_benchmark(checkpoint_path, benchmark, *, training_dataset_
         raise ValueError("seed must be an integer in [0,2**63)")
     frozen, records = _resolve_benchmark(benchmark, dataset_dir, allow_test=allow_test)
     source = Path(frozen["source_dataset_dir"])
-    session = load_inference(checkpoint_path, device)
+    encoder_kwargs = {"local_dino_repo": local_dino_repo} if local_dino_repo is not None else {}
+    session = load_inference(checkpoint_path, device, **encoder_kwargs)
     config = session["config"]
     if config["family"] != "unet":
         raise ValueError("This frozen detail study explicitly evaluates UNet only")
@@ -403,6 +418,8 @@ def evaluate_geometry_benchmark(checkpoint_path, benchmark, *, training_dataset_
                "candidate_name": candidate_name, "native_height_size": native_size, "model_image_size": image_size,
                "checkpoint_normalization": {key: float(session["normalization"][key]) for key in ("mean_m", "std_m")},
                "resampling": RESAMPLING, "seed": seed, "save_predictions": save_predictions}
+    if water_topology:
+        request["water_topology"] = "v1"
     output = Path(output_dir).expanduser().resolve()
     receipt_path = output / "evaluation.json"
     if receipt_path.exists():
@@ -442,6 +459,14 @@ def evaluate_geometry_benchmark(checkpoint_path, benchmark, *, training_dataset_
         row.update(shoreline_metrics(prediction, sample["height_m"], sample["valid_mask"],
                                      extent_m=float(record["extent_m"]), water_level_m=record.get("water_level_m"),
                                      boundary_tolerance_m=frozen["request"]["boundary_tolerance_m"]))
+        if water_topology:
+            from .island_water import water_topology_metrics
+            row.update(water_topology_metrics(prediction, sample["height_m"], sample["valid_mask"],
+                extent_m=float(record["extent_m"]), water_level_m=record.get("water_level_m")))
+            camera = record.get("camera", {})
+            row.update(camera_pair_id=str(camera.get("camera_pair_id", "")), distance_role=camera.get("distance_role", ""),
+                       height_sha256=record["height_sha256"],
+                       base_recipe=origin.get("base_geometry_recipe", origin.get("geometry_recipe", "legacy")))
         rows.append(row)
         if index < save_predictions:
             relative = f"prediction_{index:04d}.npz"
@@ -485,7 +510,8 @@ def compare_geometry_benchmarks(reports, output_dir=None):
     checked = [(str(name), verify_geometry_evaluation(report)) for name, report in named]
     benchmark = checked[0][1]["request"]["benchmark_request"]
     for _, report in checked:
-        if report["request"]["benchmark_request"] != benchmark:
+        if (report["request"]["benchmark_request"] != benchmark or
+                report["request"].get("water_topology") != checked[0][1]["request"].get("water_topology")):
             raise ValueError("Cannot compare different frozen benchmark inputs or metric protocols")
         if report["request"]["seed"] != checked[0][1]["request"]["seed"]:
             raise ValueError("Cannot compare different fixed inference seeds")

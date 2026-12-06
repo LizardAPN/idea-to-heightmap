@@ -92,6 +92,7 @@ uv.lock
 /reports/sequential_notebooks/
 /reports/unet_studies/
 /reports/geometry_detail/
+/reports/island_generalization/
 /unity/TerrainDataset/Library/
 /unity/TerrainDataset/Temp/
 /unity/TerrainDataset/Logs/

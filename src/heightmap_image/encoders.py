@@ -26,6 +26,7 @@ from heightmap_ml.models.dit import positional_embedding_2d
 
 
 DEFAULT_DINO_REPO = "facebookresearch/dinov2:7764ea0f912e53c92e82eb78a2a1631e92725fc8"
+DINO_FEATURE_BLOCKS = (2, 5, 8, 11)
 DINO_DIMENSIONS = {"dinov2_vits14": 384, "dinov2_vitb14": 768}
 
 
@@ -98,6 +99,9 @@ class SpatialImageEncoder(nn.Module):
         self.name = str(options.get("name", "tiny"))
         self.token_dim = int(options.get("token_dim", 128))
         self.token_grid = int(options.get("token_grid", 8))
+        self.feature_fusion = options.get("feature_fusion", "last")
+        if self.feature_fusion not in ("last", "multilevel"):
+            raise ValueError("Unknown encoder.feature_fusion")
         self.freeze_backbone = bool(options.get("freeze", self.name != "tiny"))
         if self.token_dim < 4 or self.token_dim % 4:
             raise ValueError("encoder.token_dim must be a positive multiple of four")
@@ -119,6 +123,13 @@ class SpatialImageEncoder(nn.Module):
             raise ValueError(f"Unknown encoder {self.name!r}; choose tiny, dinov2_vits14 or dinov2_vitb14")
         self.projection = nn.Sequential(nn.LayerNorm(feature_dim), nn.Linear(feature_dim, self.token_dim))
         self.projection.apply(initialize)
+        # Zero residuals preserve the previous feature path and leave the RNG
+        # unchanged for decoder initialization in the matched-seed comparison.
+        self.side_projections = nn.ParameterList()
+        if self.feature_fusion == "multilevel":
+            widths = (24, 48) if self.name == "tiny" else (feature_dim,) * 3
+            for width in widths:
+                self.side_projections.append(nn.Parameter(torch.zeros(self.token_dim, width)))
         self.register_buffer("rgb_mean", torch.tensor([.485, .456, .406]).reshape(1, 3, 1, 1))
         self.register_buffer("rgb_std", torch.tensor([.229, .224, .225]).reshape(1, 3, 1, 1))
         if self.freeze_backbone:
@@ -129,6 +140,20 @@ class SpatialImageEncoder(nn.Module):
         if self.freeze_backbone:
             self.backbone.eval()
         return self
+
+    def _multilevel_features(self, image):
+        if self.name != "tiny":
+            return self.backbone.get_intermediate_layers(image, n=DINO_FEATURE_BLOCKS,
+                                                         reshape=True, norm=True)
+        levels = []
+        for layer in self.backbone:
+            image = layer(image)
+            if isinstance(layer, nn.SiLU):
+                levels.append(image)
+        return levels
+
+    def _tokens(self, features):
+        return F.adaptive_avg_pool2d(features, (self.token_grid, self.token_grid)).flatten(2).transpose(1, 2)
 
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         if image.ndim != 4 or image.shape[1] != 3 or min(image.shape[-2:]) < 8:
@@ -141,8 +166,11 @@ class SpatialImageEncoder(nn.Module):
             raise ValueError("DINOv2 image dimensions must be divisible by 14 (for example 224 or 448)")
         normalized = (image - self.rgb_mean.to(image.dtype)) / self.rgb_std.to(image.dtype)
         context = torch.no_grad() if self.freeze_backbone else contextlib.nullcontext()
+        earlier = ()
         with context:
-            if self.name == "tiny":
+            if self.feature_fusion == "multilevel":
+                *earlier, features = self._multilevel_features(normalized)
+            elif self.name == "tiny":
                 features = self.backbone(normalized)
             else:
                 output = self.backbone.forward_features(normalized)
@@ -153,8 +181,10 @@ class SpatialImageEncoder(nn.Module):
                 if tokens.shape[1] != gh * gw:
                     raise RuntimeError("DINOv2 patch-token count does not match the image grid")
                 features = tokens.transpose(1, 2).reshape(image.shape[0], -1, gh, gw)
-        features = F.adaptive_avg_pool2d(features, (self.token_grid, self.token_grid))
-        tokens = self.projection(features.flatten(2).transpose(1, 2))
+        tokens = self.projection(self._tokens(features))
+        for source, weight in zip(earlier, self.side_projections, strict=True):
+            side = self._tokens(source)
+            tokens = tokens + F.linear(F.layer_norm(side, (side.shape[-1],)), weight)
         positions = positional_embedding_2d(
             self.token_grid, self.token_grid, self.token_dim, tokens.device, tokens.dtype
         )

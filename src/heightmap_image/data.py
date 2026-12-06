@@ -299,7 +299,7 @@ class ImageTerrainDataset:
     an approximate scene. Its RGB can be requested for consistency training.
     """
     def __init__(self, root, split="train", image_size=224, augment=False, seed=42,
-                 verify=True, return_style_pair=False, appearance_policy="legacy"):
+                 verify=True, return_style_pair=False, appearance_policy="legacy", return_water_regions=False):
         self.appearance_policy = validate_appearance_policy(appearance_policy)
         self.root = self.directory = Path(root).resolve()
         audit_dataset(self.root, verify_files=verify)
@@ -313,6 +313,7 @@ class ImageTerrainDataset:
         self.split, self.image_size, self.verify = split, image_size, bool(verify)
         self.augment, self.seed, self.epoch = bool(augment and split == "train"), int(seed), 0
         self.return_style_pair = bool(return_style_pair)
+        self.return_water_regions = bool(return_water_regions)
         by_view = defaultdict(list)
         for index, row in enumerate(self.rows):
             by_view[(row["terrain_id"], row["view_id"])].append(index)
@@ -344,6 +345,12 @@ class ImageTerrainDataset:
         behavior keeps the paired RGB clean for checkpoint reproducibility.
         """
         sample = self.numpy_sample(index)
+        if self.return_water_regions:
+            from .island_water import water_region_labels
+            level = self.rows[index].get("water_level_m")
+            sample["water_level_m"] = np.float32(np.nan if level is None else level)
+            sample["water_regions"] = water_region_labels(sample["height_m"], sample["valid_mask"],
+                extent_m=sample["extent_m"], water_level_m=level)[None]
         if self.augment:
             sample["image"] = augment_appearance(sample["image"], seed=self.seed, epoch=self.epoch,
                 sample_id=sample["sample_id"], role="primary", policy=self.appearance_policy)
@@ -370,6 +377,9 @@ class ImageTerrainDataset:
         result["spacing_m"] = torch.tensor(float(sample["spacing_m"]), dtype=torch.float32)
         result["camera_K"] = torch.tensor(sample["camera"]["K"], dtype=torch.float32)
         result["camera_to_world"] = torch.tensor(sample["camera"]["camera_to_world"], dtype=torch.float32)
+        if self.return_water_regions:
+            result["water_level_m"] = torch.tensor(sample["water_level_m"], dtype=torch.float32)
+            result["water_regions"] = torch.from_numpy(sample["water_regions"])
         if self.return_style_pair:
             result["paired_image"] = torch.from_numpy(sample["paired_image"])
             result["has_style_pair"] = torch.tensor(sample["has_style_pair"])

@@ -12,6 +12,19 @@ import numpy as np
 from .geometry import grid_world, pixel_rays, project_points, sample_height
 
 STYLES = ("natural", "toon", "clay")
+SUPPORTED_STYLES = (*STYLES, "screenprint")
+
+
+def screenprint_rgb(rgb):
+    """Four inks with a 4×4 ordered screen applied only to natural RGB."""
+    palette = np.array([[17, 35, 51], [35, 77, 85], [168, 159, 100], [243, 223, 183]], dtype=np.uint8)
+    bayer = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]])
+    luma = np.asarray(rgb, dtype=np.float32) @ np.array([.2126, .7152, .0722], dtype=np.float32)
+    levels = luma * (3. / 255.)
+    rr, cc = np.indices(levels.shape)
+    thresholds = (bayer[rr % 4, cc % 4] + .5) / 16.
+    index = np.floor(levels) + ((levels % 1) > thresholds)
+    return palette[index.astype(np.int32).clip(0, 3)]
 
 
 def _intersect(height: np.ndarray, extent: float, origin: np.ndarray,
@@ -123,6 +136,10 @@ def render_heightfield(height_m: np.ndarray, extent_m: float, camera: dict, *,
     Ground below water is intentionally not marked visible. Unknown depth is
     NaN; RGB is uint8 HWC. All map masks use the height array's orientation.
     """
+    if style == "screenprint":
+        source = render_heightfield(height_m, extent_m, camera, style="natural", seed=seed,
+                                    water_level_m=water_level_m, visibility_candidates_only=visibility_candidates_only)
+        return {**source, "rgb": screenprint_rgb(source["rgb"])}
     height = np.asarray(height_m, dtype=np.float64)
     if height.ndim != 2 or height.shape[0] != height.shape[1] or min(height.shape) < 3:
         raise ValueError("Expected square height grid >=3")
@@ -194,6 +211,15 @@ def render_heightfield_styles(height_m, extent_m, camera, *, style_seeds, water_
     geometry cache can accidentally be applied to another heightfield.
     """
     style_seeds = dict(style_seeds)
+    if "screenprint" in style_seeds:
+        seed = style_seeds["screenprint"]
+        if "natural" in style_seeds and style_seeds["natural"] != seed:
+            raise ValueError("Natural and screenprint must share their lighting seed")
+        base_seeds = {s: v for s, v in style_seeds.items() if s != "screenprint"}
+        base_seeds["natural"] = seed
+        source = render_heightfield_styles(height_m, extent_m, camera, style_seeds=base_seeds, water_level_m=water_level_m)
+        source["screenprint"] = {**source["natural"], "rgb": screenprint_rgb(source["natural"]["rgb"])}
+        return {s: source[s] for s in style_seeds}
     if not style_seeds or any(style not in STYLES for style in style_seeds):
         raise ValueError(f"style_seeds must map supported styles {STYLES} to seeds")
     first_style = next(iter(style_seeds))

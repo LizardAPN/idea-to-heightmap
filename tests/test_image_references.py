@@ -223,6 +223,16 @@ class ReferenceComparisonTests(ReferenceFixture, unittest.TestCase):
         with patch("heightmap_image.references._runtime_api", return_value=(self.loader, self.sampler)):
             return compare_unet_references(self.checkpoints, self.manifest, self.root / "outputs", device="cpu", **kwargs)
 
+    def test_full_experiment_matrix_is_present_in_each_reference(self):
+        self.write([self.entry])
+        self.checkpoints = {name: self.root / f"{name}.pt" for name in ("mixed", "styled", "fusion", "water", "joint", "tokens08")}
+        for name, path in self.checkpoints.items():
+            path.write_bytes(name.encode())
+        result = self.compare()
+        self.assertEqual(result["model_count"], 6)
+        self.assertEqual(set(self.loaded), set(self.checkpoints))
+        self.assertEqual(len(self.sampled), 6)
+
     def test_one_session_per_model_real_exports_and_no_fabricated_quality(self):
         report = self.compare()
         self.assertEqual(report["status"], "complete")

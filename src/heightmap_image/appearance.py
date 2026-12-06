@@ -21,7 +21,7 @@ import json
 import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
-APPEARANCE_POLICIES = ("legacy", "appearance_v1")
+APPEARANCE_POLICIES = ("legacy", "appearance_v1", "illustration_v1")
 
 
 def validate_appearance_policy(policy):
@@ -76,6 +76,21 @@ def augment_appearance(image, *, seed, epoch, sample_id, role="primary", policy=
         rgb = ImageEnhance.Brightness(_pil(array)).enhance(float(rng.uniform(.85, 1.15)))
         rgb = ImageEnhance.Color(rgb).enhance(float(rng.uniform(.8, 1.2)))
         return _chw(rgb)
+
+    if policy == "illustration_v1":
+        base = augment_appearance(array, seed=seed, epoch=epoch, sample_id=sample_id,
+                                  role=role, policy="appearance_v1")
+        key = json.dumps([policy, int(seed), int(epoch), sample_id, role]).encode()
+        rng = np.random.default_rng(int.from_bytes(hashlib.sha256(key).digest()[:8], "little"))
+        if rng.random() >= .35:
+            return base
+        smooth = _pil(base).filter(ImageFilter.MedianFilter(3))
+        painted = _chw(ImageOps.posterize(smooth, bits=int(rng.integers(3, 6))))
+        luminance = np.asarray(smooth.convert("L"), dtype=np.float32) / 255.
+        dy, dx = np.gradient(luminance)
+        ink = 1. - np.clip(np.hypot(dx, dy) * rng.uniform(1., 2.5), 0., .4)
+        blend = float(rng.uniform(.35, .75))
+        return np.ascontiguousarray((1. - blend) * base + blend * painted * ink[None], dtype=np.float32)
 
     key = {"policy": policy, "seed": int(seed), "epoch": int(epoch), "sample_id": sample_id, "role": role}
     digest = hashlib.sha256(json.dumps(key, sort_keys=True, separators=(",", ":")).encode()).digest()

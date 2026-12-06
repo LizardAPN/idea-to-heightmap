@@ -91,6 +91,8 @@ def validate_config(config):
     t.setdefault("style_consistency_weight", 0.)
     if e["name"] not in ("tiny", "dinov2_vits14", "dinov2_vitb14"):
         raise ValueError("Unknown image encoder; explicit tiny or supported DINOv2 required")
+    if e.get("feature_fusion", "last") not in ("last", "multilevel"):
+        raise ValueError("encoder.feature_fusion must be last or multilevel")
     for k in ("token_dim", "token_grid"):
         _positive(e[k], f"encoder.{k}", integer=True)
     if e["token_dim"] % 4 or not 1 <= e["token_grid"] <= 32:
@@ -125,7 +127,9 @@ def validate_config(config):
         _positive(t[k], f"training.{k}", zero=True)
     # Optional supervised UNet terms: absent keys must stay absent so old
     # checkpoint fingerprints remain usable after installing this revision.
-    for k in ("multiscale_weight", "normal_weight"):
+    if "water_temperature_m" in t:
+        _positive(t["water_temperature_m"], "training.water_temperature_m")
+    for k in ("multiscale_weight", "normal_weight", "water_weight"):
         if k in t:
             _positive(t[k], f"training.{k}", zero=True)
             if t[k] and c["family"] != "unet":
@@ -206,6 +210,13 @@ def config_fingerprint(config):
     c["encoder"].pop("local_repo", None)
     c["encoder"].pop("allow_download", None)
     c["encoder"].pop("weights_path", None)
+    if c["encoder"].get("feature_fusion", "last") == "last":
+        c["encoder"].pop("feature_fusion", None)
+    if not c["training"].get("water_weight", 0.):
+        c["training"].pop("water_weight", None)
+        c["training"].pop("water_temperature_m", None)
+    else:
+        c["training"].setdefault("water_temperature_m", 8.)
     if c["data"].get("appearance_policy", "legacy") == "legacy":
         c["data"].pop("appearance_policy", None)
     # Explicit zero weights describe the same historical objective. Factors
@@ -239,7 +250,8 @@ def apply_overrides(config, overrides=None):
         for key, value in values.items():
             optional = {("encoder", "weights_path"), ("data", "appearance_policy"),
                         ("training", "multiscale_weight"), ("training", "multiscale_factors"),
-                        ("training", "normal_weight")}
+                        ("training", "normal_weight"), ("training", "water_weight"),
+                        ("training", "water_temperature_m"), ("encoder", "feature_fusion")}
             if key not in result[section] and (section, key) not in optional:
                 raise ValueError(f"Unknown experiment setting: {section}.{key}")
             if (section, key) == ("data", "root"):
