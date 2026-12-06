@@ -121,36 +121,39 @@ def candidates(root, plan, workflow, *, include_visuals=False):
     return sorted(paths)
 
 
-def geometry_detail_candidates(root, *, include_visuals=False):
+STUDY_PROTOCOLS = {"geometry_detail": "unet-geometry-detail-v1",
+                   "island_generalization": "island_generalization_v1"}
+
+
+def _study_candidates(root, scope, latest, *, include_visuals=False):
     """Collect only the explicitly registered new study, across its corpora.
 
     Construct paths from constrained IDs, never trust paths supplied by a JSON
     receipt. Metadata sorts before optional images so a visual size/count cap
     cannot displace the numerical evidence. Raw datasets/weights stay excluded.
     """
-    pointer = root / 'runs/geometry_detail/latest.json'
+    pointer = root / "runs" / scope / "latest.json"
     paths = {root / 'runs/image_plan.json', root / 'runs/image_workflow.json', pointer}
-    latest = read_object(root, pointer)
     if (type(latest.get('schema_version')) is not int or latest['schema_version'] != 1
-            or latest.get('protocol') != 'unet-geometry-detail-v1'
+            or latest.get('protocol') != STUDY_PROTOCOLS[scope]
             or latest.get('profile') not in {'smoke', 'pilot', 'full'}
             or any(not isinstance(latest.get(key), str) or re.fullmatch(r'[0-9a-f]{16}', latest[key]) is None
                    for key in ('data_id', 'study_id'))):
         return sorted(paths)
     relative = Path(latest['profile']) / latest['data_id'] / latest['study_id']
-    runs = root / 'runs/geometry_detail' / relative
+    runs = root / 'runs' / scope / relative
     paths.update(runs / name for name in ('plan.json', 'data.json', 'study.json'))
     for name in ('config.yaml', 'history.json', 'result.json', 'environment.json'):
         paths.update(runs.glob(f'models/*/{name}'))
     for name in ('benchmark.json', 'samples.jsonl'):
         paths.update(runs.glob(f'benchmarks/*/{name}'))
-    data = root / 'data/processed/geometry_detail' / latest['profile'] / latest['data_id']
+    data = root / 'data/processed' / scope / latest['profile'] / latest['data_id']
     for name in ('dataset.json', 'normalization.json'):
         paths.update(data.glob(f'*/{name}'))
-    reports = root / 'reports/geometry_detail' / relative
+    reports = root / 'reports' / scope / relative
     for suffix in ('*.json', '*.csv'):
         paths.update(reports.rglob(suffix))
-    references = root / 'outputs/geometry_detail' / relative
+    references = root / 'outputs' / scope / relative
     for name in ('reference_comparison.json', 'review_template.json', 'unity.json'):
         paths.update(references.rglob(name))
     if include_visuals:
@@ -159,6 +162,11 @@ def geometry_detail_candidates(root, *, include_visuals=False):
         for name in ('reference.png', 'comparison.png', 'model_input.png'):
             paths.update(references.rglob(name))
     return sorted(paths, key=lambda path: (path.suffix in {'.png', '.npz'}, str(path)))
+
+
+def geometry_detail_candidates(root, *, include_visuals=False):
+    latest = read_object(root, root / 'runs/geometry_detail/latest.json')
+    return _study_candidates(root, "geometry_detail", latest, include_visuals=include_visuals)
 
 
 def command(args, cwd):
@@ -209,7 +217,10 @@ def notebook_summary(root):
     return result
 
 
-def collect(root: Path, output: Path, *, include_visuals=False, geometry_detail=False) -> dict:
+def collect(root: Path, output: Path, *, include_visuals=False, geometry_detail=False, island_generalization=False) -> dict:
+    if geometry_detail and island_generalization:
+        raise ValueError("Choose a single study scope")
+    scope = "geometry_detail" if geometry_detail else ("island_generalization" if island_generalization else "active_corpus")
     root = root.resolve()
     if not (root / 'pyproject.toml').is_file() or not (root / 'src/heightmap_image').is_dir():
         raise ValueError('Choose the project root containing pyproject.toml and src/heightmap_image')
@@ -219,8 +230,12 @@ def collect(root: Path, output: Path, *, include_visuals=False, geometry_detail=
     plan = read_object(root, root / 'runs/image_plan.json')
     workflow = read_object(root, root / 'runs/image_workflow.json')
     included, skipped, payloads, total = [], [], [], 0
-    selected = (geometry_detail_candidates(root, include_visuals=include_visuals) if geometry_detail
-                else candidates(root, plan, workflow, include_visuals=include_visuals))
+    detail = None
+    if scope in STUDY_PROTOCOLS:
+        detail = read_object(root, root / "runs" / scope / "latest.json")
+        selected = _study_candidates(root, scope, detail, include_visuals=include_visuals)
+    else:
+        selected = candidates(root, plan, workflow, include_visuals=include_visuals)
     for path in selected:
         name = path.relative_to(root).as_posix()
         if not safe_file(root, path):
@@ -250,18 +265,19 @@ def collect(root: Path, output: Path, *, include_visuals=False, geometry_detail=
         payloads.append((name, data))
         included.append({'path': name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
         total += len(data)
-    detail = read_object(root, root / 'runs/geometry_detail/latest.json') if geometry_detail else None
     manifest = {'schema_version': 1, 'created_utc': datetime.now(timezone.utc).isoformat(),
-                'scope': 'geometry_detail' if geometry_detail else 'active_corpus',
-                'geometry_detail_study': scrub(detail, root),
-                'current_profile': (detail or {}).get('profile') if geometry_detail else workflow.get('profile'),
-                'dataset_fingerprint': None if geometry_detail else workflow.get('dataset_fingerprint'),
+                'scope': scope,
+                'geometry_detail_study': scrub(detail, root) if geometry_detail else None,
+                'current_profile': (detail or {}).get('profile') if detail is not None else workflow.get('profile'),
+                'dataset_fingerprint': None if detail is not None else workflow.get('dataset_fingerprint'),
                 'active_run_name': workflow.get('active_run_name'), 'runtime': runtime_info(root),
                 'include_visuals': bool(include_visuals),
                 'notebooks': notebook_summary(root), 'files': included, 'skipped': skipped,
                 'note': 'Collected existing evidence only. Not a fresh audit or proof of successful training. '
                         'Notebook execution counts do not prove that all outputs are current. '
                         'JSON/YAML report copies are redacted; their hashes describe the bundled copies.'}
+    if island_generalization:
+        manifest['island_generalization_study'] = scrub(detail, root)
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr('run_report.json', json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False) + '\n')
@@ -278,12 +294,14 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, help='Default: outputs/run_reports/run_report_<UTC>.zip')
     parser.add_argument('--include-visuals', action='store_true',
                         help='Include bounded prediction NPZ and reference comparison PNG/RGB copies; no upload')
-    parser.add_argument('--geometry-detail', action='store_true',
+    scopes = parser.add_mutually_exclusive_group()
+    scopes.add_argument('--island-generalization', action='store_true', help='Collect the registered stage 09 generalization study')
+    scopes.add_argument('--geometry-detail', action='store_true',
                         help='Collect only the latest registered geometry/detail study across its corpora')
     args = parser.parse_args(argv)
     output = args.output or Path('outputs/run_reports') / ('run_report_' + datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f') + '.zip')
     print(json.dumps(collect(args.project_root, output, include_visuals=args.include_visuals,
-                             geometry_detail=args.geometry_detail), ensure_ascii=False, indent=2))
+                             geometry_detail=args.geometry_detail, island_generalization=args.island_generalization), ensure_ascii=False, indent=2))
     return 0
 
 

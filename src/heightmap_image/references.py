@@ -365,8 +365,8 @@ def compare_unet_references(checkpoints, manifest_path, output_root, *, device="
     if suite["status"] != "ready":
         return {**suite, "output_dir": None, "previews": [], "automatic_winner": None,
                 "note": "No external references were evaluated. Add your images and an explicit manifest."}
-    if not isinstance(checkpoints, Mapping) or not 1 <= len(checkpoints) <= 4:
-        raise ValueError("Supply one to four named UNet checkpoints")
+    if not isinstance(checkpoints, Mapping) or not checkpoints:
+        raise ValueError("Supply at least one named UNet checkpoint")
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**63:
         raise ValueError("seed must be an integer in [0,2**63)")
     if unity_resolution is not None and (type(unity_resolution) is not int or not 33 <= unity_resolution <= 4097

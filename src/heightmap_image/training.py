@@ -24,10 +24,11 @@ from heightmap_ml.diffusion import DiffusionSchedule
 from heightmap_ml.losses import masked_l1, masked_mse, kl_divergence
 from heightmap_ml.system import rng_state, restore_rng, save_checkpoint
 from . import CHECKPOINT_SCHEMA
-from .config import config_fingerprint, save_config, validate_config
+from .config import config_fingerprint, load_config, save_config, validate_config
 from .data import ImageTerrainDataset, dataset_fingerprint
 from .detail_losses import masked_multiscale_l1, physical_normal_loss
 from .models import build_system
+from .island_water import DEFAULT_WATER_TEMPERATURE_M, water_region_loss
 
 
 def write_json(path, value):
@@ -170,6 +171,11 @@ def _loss(system, schedule, batch, config, normalization, device, phase, trainin
         loss = (masked_l1(prediction, height, valid)
                 + config["training"]["gradient_weight"] * physical_gradient_loss(
                     prediction, height, valid, extent, normalization["std_m"]))
+        water_weight = config["training"].get("water_weight", 0.)
+        if water_weight:
+            loss = loss + water_weight * water_region_loss(
+                prediction, batch["height_m"], batch["water_regions"], batch["water_level_m"],
+                normalization, temperature_m=config["training"].get("water_temperature_m", DEFAULT_WATER_TEMPERATURE_M))
         if config["training"].get("multiscale_weight", 0.):
             loss = loss + config["training"]["multiscale_weight"] * masked_multiscale_l1(
                 prediction, height, valid, factors=config["training"].get("multiscale_factors", (2, 4)))
@@ -227,13 +233,15 @@ def _latent_scale(system, dataset, config, device):
     return 1 / std
 
 
-def train_experiment(config, *, resume=False, stop_after_epochs=None):
+def train_experiment(config, *, resume=False, stop_after_epochs=None, restart_before_first_epoch=False):
     """Train or resume a preset, retaining original planned epoch schedules.
 
     ``stop_after_epochs`` limits work in this call (both phases combined), useful
     for interruption/resume tests. It does not change the immutable experiment.
     Output directories are never silently overwritten. ``resume=True`` can be
     rerun after completion, in which case the saved report is returned.
+    With restart_before_first_epoch, a run containing only its matching config
+    and optional environment receipt can restart before any checkpoint exists.
     """
     config = validate_config(config)
     if stop_after_epochs is not None and (isinstance(stop_after_epochs, bool) or
@@ -255,14 +263,20 @@ def train_experiment(config, *, resume=False, stop_after_epochs=None):
         if state["config_fingerprint"] != config_fingerprint(config):
             raise ValueError("Resume configuration changed. Use a new run directory for a new experiment.")
     elif output.exists() and any(output.iterdir()):
-        raise FileExistsError(f"Run already exists: {output}. Set resume=True or choose a new run name.")
+        entries = list(output.iterdir())
+        saved = output / "config.yaml"
+        if not (restart_before_first_epoch and saved.is_file()
+                and all(p.name in {"config.yaml", "environment.json"} and p.is_file() and not p.is_symlink() for p in entries)
+                and config_fingerprint(load_config(saved)) == config_fingerprint(config)):
+            raise FileExistsError(f"Run already exists: {output}. Set resume=True or choose a new run name.")
     style_pairs = config["training"].get("style_consistency_weight", 0.) > 0
+    water_regions = config["training"].get("water_weight", 0.) > 0
     train = ImageTerrainDataset(config["data"]["root"], "train", image_size=config["data"]["image_size"],
                                 augment=config["data"]["augment"], seed=config["seed"], return_style_pair=style_pairs,
-                                appearance_policy=config["data"].get("appearance_policy", "legacy"))
+                                appearance_policy=config["data"].get("appearance_policy", "legacy"), return_water_regions=water_regions)
     val = ImageTerrainDataset(config["data"]["root"], "val", image_size=config["data"]["image_size"],
                               augment=False, seed=config["seed"], return_style_pair=style_pairs,
-                              appearance_policy=config["data"].get("appearance_policy", "legacy"))
+                              appearance_policy=config["data"].get("appearance_policy", "legacy"), return_water_regions=water_regions)
     if not len(train) or not len(val):
         raise ValueError("Both training and validation splits must be nonempty")
     expected = (config["data"]["height_size"],) * 2

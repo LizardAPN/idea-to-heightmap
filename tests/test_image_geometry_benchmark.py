@@ -86,6 +86,19 @@ class FrozenGeometryBenchmarkTests(unittest.TestCase):
                                           training_dataset_dir=self.train_dir,
                                           output_dir=self.case / "evaluation", **kwargs)
 
+    def test_topology_opt_in_measures_old_corpus_and_reuses_verified_cache(self):
+        from heightmap_image.generalization_analysis import summarize_generalization
+        frozen = self.benchmark(max_samples=2)
+        with self.inference() as api:
+            original = self.evaluate(frozen, water_topology=True, save_predictions=1, local_dino_repo="repo-A")
+            cached = self.evaluate(frozen, water_topology=True, save_predictions=1, local_dino_repo="repo-B")
+            self.assertEqual(api.sample_heightmaps.call_count, 2)
+            self.assertEqual(api.load_inference.call_args.kwargs["local_dino_repo"], "repo-B")
+        summary = summarize_generalization({"fixed": {"mixed": cached}}, bootstrap_replicates=10)
+        self.assertEqual(original["request"]["water_topology"], "v1")
+        self.assertEqual(summary["rows"][0]["land_fraction_pred"], 1.)
+        self.assertEqual(summary["camera_pairs"][0]["pair_count"], 0)
+
     def test_benchmark_freezes_audited_records_and_rejects_rebinding(self):
         frozen = self.benchmark(max_samples=2)
         self.assertEqual(frozen["sample_count"], 2)

@@ -82,6 +82,15 @@
       "requires": ["environment"],
       "inputs": "Окружение, профиль и при наличии прежний baseline/validation",
       "outputs": "Новые корпуса, карты64/128/256, общий геометрический benchmark и внешние референсы"
+    },
+    {
+      "id": "island_generalization",
+      "order": 9,
+      "path": "09_island_generalization.ipynb",
+      "title": "Обобщение UNet на разных островах",
+      "requires": ["environment"],
+      "inputs": "Общее окружение и при наличии веса и validation этапа 08",
+      "outputs": "Пять сопоставимых UNet, парные метрики по островам, внешняя галерея и ZIP"
     }
   ],
   "additional_tracks": [

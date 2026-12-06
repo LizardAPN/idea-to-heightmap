@@ -306,11 +306,16 @@ def preflight_geometry_detail_study(plan, *, require_training=True):
               "training_runtime_checked": False}
     if not require_training:
         return report
+    report.update(training_runtime(next(iter(plan["models"].values()))["config"]))
+    return report
+
+
+def training_runtime(config):
+    """Check the requested device and pretrained encoder before rendering."""
     if importlib.util.find_spec("torch") is None:
         raise ModuleNotFoundError("PyTorch is missing. Use the project's training environment from notebook 00 before rendering this study.")
     import torch
     from .training import choose_device
-    config = next(iter(plan["models"].values()))["config"]
     device = choose_device(config["training"]["device"])
     if config["encoder"]["name"] != "tiny" and not config["encoder"]["allow_download"]:
         from .encoders import _cached_repo
@@ -319,9 +324,8 @@ def preflight_geometry_detail_study(plan, *, require_training=True):
         weights = Path(options["weights_path"]) if options.get("weights_path") else Path(torch.hub.get_dir()) / "checkpoints" / f"{options['name']}_pretrain.pth"
         if not (source / "hubconf.py").is_file() or not weights.is_file():
             raise FileNotFoundError("Pinned DINOv2 source/weights are not cached. Reuse the baseline environment or explicitly enable ALLOW_MODEL_DOWNLOAD before this study.")
-    report.update(training_runtime_checked=True, torch_version=str(torch.__version__), device=str(device),
-                  gpu=torch.cuda.get_device_name(device) if device.type == "cuda" else None)
-    return report
+    return {"training_runtime_checked": True, "torch_version": str(torch.__version__), "device": str(device),
+            "gpu": torch.cuda.get_device_name(device) if device.type == "cuda" else None}
 
 
 def _progress(event):
