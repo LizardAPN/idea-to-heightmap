@@ -858,6 +858,7 @@ print("Сохрани этот notebook с выводами. Новые архи
         ],
         'geometry_detail': geometry_detail_cells(),
         'island_generalization': island_generalization_cells(),
+        'paired_views': paired_view_cells(),
     }
 
 
@@ -1119,6 +1120,98 @@ for row in refs.get("previews", [])[:4]:
 subprocess.run([sys.executable, str(ROOT / "scripts/collect_run_report.py"), "--island-generalization",
                 "--include-visuals"], cwd=ROOT, check=True)
 print("Для разбора результата сохрани этот ноутбук с выводами и ZIP из outputs/run_reports/.")'''),
+    ]
+
+
+def paired_view_cells():
+    return [
+        md("""# 10 · Один остров с разных ракурсов
+
+Проверим, помогает ли согласование двух предсказаний сохранить берег и озеро, когда камера отдаляется и меняется стиль. Достаточно **Run All** в окружении завершённого этапа 09. По окончании появятся две модели, сравнение с исходной joint09 и архив для разбора. Протокол и формулы находятся в `docs/PAIRED_VIEWS.md`."""),
+        bootstrap("paired_views"),
+        md("""## 1. Выбрать исходный эксперимент
+
+По умолчанию используется завершённый 09 из `runs/island_generalization/latest.json`. Его веса, корпус и frozen validation должны оставаться в проекте. Если указатель уже сменился, задай путь к нужной папке 09 с plan.json и study.json."""),
+        code('''PARENT_STUDY_DIR = None
+DEVICE = "auto"
+LOCAL_DINO_REPO = None   # путь к локальному DINO checkout после переноса окружения
+EPOCHS = None           # бюджет по профилю родителя
+CONSISTENCY_WEIGHT = 0.15
+ATTEMPT = "v1"
+from heightmap_image.paired_study import plan_paired_study, train_paired_study
+from heightmap_image.paired_evaluation import evaluate_paired_study
+
+plan = plan_paired_study(ROOT, parent_study_dir=PARENT_STUDY_DIR, epochs=EPOCHS,
+    device=DEVICE, consistency_weight=CONSISTENCY_WEIGHT, local_dino_repo=LOCAL_DINO_REPO)
+print("Профиль", plan["profile"], "· study", plan["study_id"])
+print("Начальные веса", plan["parent_checkpoint_sha256"])
+print("Замороженные выборки", list(plan["benchmarks"]))'''),
+        md("""## 2. Сравнить две стратегии обучения
+
+Control и paired получают один начальный checkpoint, одинаковые пары изображений и целевые карты. У paired появляется дополнительный штраф за различие предсказаний двух видов. Каждая обученная модель по-прежнему умеет принимать один RGB."""),
+        code('''trained = train_paired_study(plan)
+print(trained["status"])
+for name, model in trained["models"].items():
+    print(name, model["checkpoint_sha256"], model["checkpoint"])'''),
+        md("""## 3. Измерить качество на общих островах
+
+В pilot отложенный экранный растр screenprint отсутствует в train. Smoke использует знакомый toon для быстрой проверки кода. Сводная таблица охватывает также старые validation-наборы, если они записаны в 09."""),
+        code('''from IPython.display import Markdown, display
+
+evaluation = evaluate_paired_study(plan, device=DEVICE, attempt=ATTEMPT)
+summary = evaluation["summary"]
+models = summary["models"]
+def table(headers, rows):
+    lines = [headers, ["---"] * len(headers), *rows]
+    def render(value):
+        if value is None:
+            return "—"
+        return f"{value:.3f}" if isinstance(value, float) else str(value)
+    display(Markdown("\\n".join("| " + " | ".join(map(render, line)) + " |" for line in lines)))
+
+table(["Выборка", "Модель", "Островов", "RMSE, м", "F1 берега", "Recall озёр"],
+      [[row[k] for k in ("suite", "candidate", "terrain_count", "rmse_m", "shoreline_f1", "lake_recall")]
+       for row in evaluation["suites"]])
+print("Стиль для проверки", summary["challenge_style"])
+table(["Модель", "Стиль", "Дистанция", "F1 берега", "RMSE, м"],
+      [[r["candidate"], r["style"], r["distance"], r["shoreline_f1"], r["rmse_m"]]
+       for r in summary["by_style_distance"] if r["style"] in ("natural", summary["challenge_style"])])
+table(["Модель", "RGB", "Пар в этом стиле", "Дрейф far − near, п.п.", "Ложные озёра", "Острова с озером"],
+      [[name, r["view_count"], r["challenge_pair_count"], r["challenge_drift_pp"], r["false_lake_count"],
+        r["lake_terrain_count"]] for name, r in models.items()])'''),
+        md("""## 4. Прочитать эффекты и ограничения
+
+Сравни paired прежде всего с control. Это эффект дополнительного штрафа при одинаковом бюджете. Сравнение с joint09 показывает общую пользу дообучения. Для F1 и полноты озёр положительный знак означает улучшение, для RMSE и среднего абсолютного дрейфа преимущество даёт снижение."""),
+        code('''import matplotlib.pyplot as plt
+
+fields = [("challenge_far_f1", "Берег вдали · " + summary["challenge_style"], "F1"),
+          ("challenge_absolute_drift_pp", "Средний |дрейф площади|", "п.п."),
+          ("natural_f1", "Берег · natural", "F1")]
+fig, axes = plt.subplots(1, len(fields), figsize=(11, 3.4), layout="constrained")
+for ax, (metric, title, units) in zip(axes, fields):
+    ax.bar(models.keys(), [row[metric] for row in models.values()], color=["#697681", "#929bc0", "#137a6c"])
+    ax.set(title=title, ylabel=units)
+    if units == "F1":
+        ax.set_ylim(0, 1)
+plt.show()
+
+effect_rows = []
+for baseline, metrics in summary["paired_minus"].items():
+    for key, item in metrics.items():
+        ci = item["ci95"]
+        effect_rows.append([baseline, key, item["delta"], f"[{ci[0]:.3f}, {ci[1]:.3f}]" if ci else None,
+                            item["terrain_count"]])
+table(["paired минус", "Метрика", "Δ", "95% bootstrap", "Островов"], effect_rows)
+print("Решение по validation", summary["decision"])
+print("Невыполненные критерии", [k for k, ok in summary["checks"].items() if not ok])'''),
+        md("""## 5. Собрать результат
+
+В архив войдут протокол, таблицы по каждому RGB, ограниченные примеры предсказаний и контрольные суммы. Сохрани ноутбук с выводами и передай его вместе с этим ZIP для интерпретации. Для ручной проверки в веб-интерфейсе путь к каждой модели напечатан на шаге 2."""),
+        code('''import subprocess
+bundle = subprocess.run([sys.executable, str(ROOT / "scripts/collect_run_report.py"),
+    "--paired-study", plan["study_dir"], "--paired-attempt", ATTEMPT, "--include-visuals"],
+    cwd=ROOT, check=True, capture_output=True, text=True)
+print(json.loads(bundle.stdout)["archive"])'''),
     ]
 
 

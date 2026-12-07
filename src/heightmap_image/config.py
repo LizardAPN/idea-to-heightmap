@@ -127,6 +127,12 @@ def validate_config(config):
         _positive(t[k], f"training.{k}", zero=True)
     # Optional supervised UNet terms: absent keys must stay absent so old
     # checkpoint fingerprints remain usable after installing this revision.
+    if "view_consistency_weight" in t or "parent_checkpoint_sha256" in t:
+        _positive(t.get("view_consistency_weight"), "training.view_consistency_weight", zero=True)
+        if c["family"] != "unet" or t["style_consistency_weight"] != 0:
+            raise ValueError("Paired-view fine-tuning requires a supervised UNet without style-pair loss")
+        if not re.fullmatch(r"[0-9a-f]{64}", str(t.get("parent_checkpoint_sha256", ""))):
+            raise ValueError("Paired-view fine-tuning requires the parent checkpoint SHA256")
     if "water_temperature_m" in t:
         _positive(t["water_temperature_m"], "training.water_temperature_m")
     for k in ("multiscale_weight", "normal_weight", "water_weight"):

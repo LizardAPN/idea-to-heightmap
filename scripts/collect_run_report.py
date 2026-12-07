@@ -169,6 +169,38 @@ def geometry_detail_candidates(root, *, include_visuals=False):
     return _study_candidates(root, "geometry_detail", latest, include_visuals=include_visuals)
 
 
+def _paired_candidates(root, study_dir, attempt, include_visuals):
+    # Bind this archive to the notebook's exact run, even when two runs overlap.
+    runs = Path(study_dir)
+    runs = runs if runs.is_absolute() else root / runs
+    suffix = runs.relative_to(root / "runs/paired_views")
+    if (len(suffix.parts) != 2 or suffix.parts[0] not in {"smoke", "pilot", "full"}
+            or not re.fullmatch(r"[0-9a-f]{16}", suffix.name)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", attempt)):
+        raise ValueError("Invalid stage 10 run directory or evaluation attempt")
+    report = root / "reports/paired_views" / suffix / attempt
+    metadata = read_object(root, report / "evaluation.json")
+    if metadata.get("study_id") != suffix.name or metadata.get("attempt") != attempt or metadata.get("status") != "complete":
+        raise ValueError("Finish evaluation of this paired study before collecting it")
+    required = {runs / "plan.json", runs / "study.json", report / "evaluation.json"}
+    for suite in metadata["benchmark_ids"]:
+        if suite not in {"crossed", "new_geometry", "legacy_regression"}:
+            raise ValueError("Unknown stage 10 validation suite")
+        for name in ("joint09", "control", "paired"):
+            folder = report / suite / name
+            required.update([folder / "evaluation.json", folder / "per_sample.csv"])
+    if "crossed" not in metadata["benchmark_ids"]:
+        raise ValueError("Missing crossed validation")
+    paths = set(required)
+    for filename in ("history.json", "result.json", "config.yaml", "environment.json"):
+        paths.update(runs.glob(f"models/*/{filename}"))
+    if include_visuals:
+        paths.update(report.glob("*/*/prediction_0000.npz"))
+    scope = {"profile": suffix.parts[0], "study_id": suffix.name, "attempt": attempt}
+    return (sorted(paths, key=lambda path: (path not in required, path.suffix == ".npz", str(path))),
+            scope, {path.relative_to(root).as_posix() for path in required})
+
+
 def command(args, cwd):
     try:
         result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=15)
@@ -217,8 +249,9 @@ def notebook_summary(root):
     return result
 
 
-def collect(root: Path, output: Path, *, include_visuals=False, geometry_detail=False, island_generalization=False) -> dict:
-    if geometry_detail and island_generalization:
+def collect(root: Path, output: Path, *, include_visuals=False, geometry_detail=False, island_generalization=False,
+            paired_study=None, paired_attempt='v1') -> dict:
+    if sum((bool(geometry_detail), bool(island_generalization), paired_study is not None)) > 1:
         raise ValueError("Choose a single study scope")
     scope = "geometry_detail" if geometry_detail else ("island_generalization" if island_generalization else "active_corpus")
     root = root.resolve()
@@ -231,7 +264,11 @@ def collect(root: Path, output: Path, *, include_visuals=False, geometry_detail=
     workflow = read_object(root, root / 'runs/image_workflow.json')
     included, skipped, payloads, total = [], [], [], 0
     detail = None
-    if scope in STUDY_PROTOCOLS:
+    required = set()
+    if paired_study is not None:
+        scope = 'paired_views'
+        selected, detail, required = _paired_candidates(root, paired_study, paired_attempt, include_visuals)
+    elif scope in STUDY_PROTOCOLS:
         detail = read_object(root, root / "runs" / scope / "latest.json")
         selected = _study_candidates(root, scope, detail, include_visuals=include_visuals)
     else:
@@ -265,6 +302,9 @@ def collect(root: Path, output: Path, *, include_visuals=False, geometry_detail=
         payloads.append((name, data))
         included.append({'path': name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
         total += len(data)
+    missing = required - {entry['path'] for entry in included}
+    if missing:
+        raise ValueError(f"Missing essential paired evidence: {sorted(missing)}")
     manifest = {'schema_version': 1, 'created_utc': datetime.now(timezone.utc).isoformat(),
                 'scope': scope,
                 'geometry_detail_study': scrub(detail, root) if geometry_detail else None,
@@ -276,6 +316,8 @@ def collect(root: Path, output: Path, *, include_visuals=False, geometry_detail=
                 'note': 'Collected existing evidence only. Not a fresh audit or proof of successful training. '
                         'Notebook execution counts do not prove that all outputs are current. '
                         'JSON/YAML report copies are redacted; their hashes describe the bundled copies.'}
+    if paired_study is not None:
+        manifest['paired_views_study'] = detail
     if island_generalization:
         manifest['island_generalization_study'] = scrub(detail, root)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -298,10 +340,13 @@ def main(argv=None):
     scopes.add_argument('--island-generalization', action='store_true', help='Collect the registered stage 09 generalization study')
     scopes.add_argument('--geometry-detail', action='store_true',
                         help='Collect only the latest registered geometry/detail study across its corpora')
+    scopes.add_argument('--paired-study', type=Path, help='Collect this stage 10 run directory')
+    parser.add_argument('--paired-attempt', default='v1', help='Evaluation attempt of the requested paired study')
     args = parser.parse_args(argv)
     output = args.output or Path('outputs/run_reports') / ('run_report_' + datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f') + '.zip')
     print(json.dumps(collect(args.project_root, output, include_visuals=args.include_visuals,
-                             geometry_detail=args.geometry_detail, island_generalization=args.island_generalization), ensure_ascii=False, indent=2))
+                             geometry_detail=args.geometry_detail, island_generalization=args.island_generalization,
+                             paired_study=args.paired_study, paired_attempt=args.paired_attempt), ensure_ascii=False, indent=2))
     return 0
 
 

@@ -79,6 +79,17 @@ class ImageInferenceTests(unittest.TestCase):
                 elif family == "ddpm":
                     self.assertFalse(np.array_equal(first, sample_heightmaps(session, image, 128., seed=25)))
 
+    def test_studio_loads_checkpoint_and_predicts_the_same_height_as_offline_sampling(self):
+        from heightmap_image.terrain_studio import load_studio
+        path = self.checkpoints["unet"]
+        status, predict = load_studio(self.root, path, device="cpu")
+        with Image.open(self.reference) as im:
+            image = preprocess_image(im, status["image_size"])
+        session = load_inference(path, "cpu")
+        expected = sample_heightmaps(session, image, 1024.)[0]
+        np.testing.assert_array_equal(predict(image, 1024.), expected)
+        self.assertEqual(status["checkpoint_sha256"], session["checkpoint_sha256"])
+
     def test_load_rejects_nonfinite_mean_and_incomplete_ema(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = torch.load(self.checkpoints["unet"], map_location="cpu", weights_only=True)
