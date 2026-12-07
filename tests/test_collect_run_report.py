@@ -43,6 +43,31 @@ class RunReportTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             return {name: archive.read(name) for name in archive.namelist()}
 
+    def test_paired_study_archive_binds_explicit_attempt_and_requires_all_numeric_tables(self):
+        sid = 'a' * 16
+        run = f'runs/paired_views/pilot/{sid}'
+        reports = f'reports/paired_views/pilot/{sid}'
+        for filename in ['plan.json', 'study.json']:
+            self.put(f'{run}/{filename}', {'study_id': sid})
+        self.put(f'{run}/models/paired/checkpoints/last.pt', 'PRIVATE')
+        self.put(f'{reports}/earlier/evaluation.json', {'stale': True})
+        self.put(f'{reports}/v1/evaluation.json', {'study_id': sid, 'attempt': 'v1',
+                                                  'status': 'complete', 'benchmark_ids': {'crossed': 'abc'}})
+        for model in ['joint09', 'control', 'paired']:
+            self.put(f'{reports}/v1/crossed/{model}/evaluation.json', {})
+            if model != 'paired':
+                self.put(f'{reports}/v1/crossed/{model}/per_sample.csv', 'test')
+        with self.assertRaisesRegex(ValueError, 'Missing essential'):
+            collector.collect(self.root, Path('outputs/incomplete.zip'), paired_study=run)
+        self.assertFalse((self.root / 'outputs/incomplete.zip').exists())
+        self.put(f'{reports}/v1/crossed/paired/per_sample.csv', 'test')
+        result = collector.collect(self.root, Path('outputs/exact.zip'), paired_study=run)
+        with zipfile.ZipFile(result['archive']) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(json.loads(archive.read('run_report.json'))['paired_views_study']['study_id'], sid)
+            self.assertIn(f'{reports}/v1/crossed/paired/per_sample.csv', archive.namelist())
+            self.assertFalse(any('earlier' in name or name.endswith('.pt') for name in archive.namelist()))
+
     def test_only_current_corpus_reports_and_generated_preview_are_bundled(self):
         self.put('data/processed/current/dataset.json', {'status': 'complete'})
         self.put(self.run + '/result.json', {'completed': True})

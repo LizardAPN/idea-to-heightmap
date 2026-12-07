@@ -12,6 +12,8 @@ on:
       - "notebooks/**"
       - "scripts/*image*"
       - "scripts/collect_run_report.py"
+      - "scripts/*terrain_studio*"
+      - "web/terrain-studio/**"
       - "pyproject.toml"
       - ".github/workflows/image-pipeline.yml"
   workflow_dispatch:
@@ -43,7 +45,9 @@ jobs:
           python scripts/test_data_pipeline.py
           python scripts/test_image_pipeline.py
           python -m unittest discover -s tests -p 'test_collect_run_report.py' -v
-      - name: Run the ten sequential smoke notebooks in actual Jupyter kernels
+      - name: Exercise the Terrain Studio page in headless Chrome
+        run: python scripts/test_terrain_studio_browser.py
+      - name: Run the eleven sequential smoke notebooks in actual Jupyter kernels
         run: python scripts/validate_image_notebooks.py --execute
       - name: Preserve executed notebooks and reports
         if: always()
@@ -57,4 +61,5 @@ jobs:
             reports/unet_studies/
             reports/geometry_detail/
             reports/island_generalization/
+            reports/paired_views/
           if-no-files-found: ignore

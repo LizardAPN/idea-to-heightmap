@@ -25,7 +25,7 @@ from heightmap_ml.losses import masked_l1, masked_mse, kl_divergence
 from heightmap_ml.system import rng_state, restore_rng, save_checkpoint
 from . import CHECKPOINT_SCHEMA
 from .config import config_fingerprint, load_config, save_config, validate_config
-from .data import ImageTerrainDataset, dataset_fingerprint
+from .data import ImageTerrainDataset, dataset_fingerprint, sha256_file
 from .detail_losses import masked_multiscale_l1, physical_normal_loss
 from .models import build_system
 from .island_water import DEFAULT_WATER_TEMPERATURE_M, water_region_loss
@@ -79,6 +79,18 @@ class ParameterEMA:
             with torch.no_grad():
                 for n, value in saved.items():
                     params[n].copy_(value)
+
+
+@torch.no_grad()
+def apply_checkpoint_ema(system, values):
+    """Apply saved inference weights to trainable parameters, preserving frozen buffers."""
+    parameters = {name: p for name, p in system.named_parameters() if p.requires_grad}
+    if not isinstance(values, dict) or set(parameters) != set(values):
+        raise ValueError("Checkpoint EMA is incomplete or contains unexpected parameter names")
+    for name, parameter in parameters.items():
+        if parameter.shape != values[name].shape:
+            raise ValueError(f"Checkpoint contains an incompatible EMA parameter: {name}")
+        parameter.copy_(values[name])
 
 
 def load_checkpoint(path):
@@ -151,8 +163,47 @@ def _style_consistency(prediction, paired_prediction, eligible):
     return (per_sample * present).mean()
 
 
+def _supervise_unet(prediction, height, valid, extent, batch, config, normalization):
+    loss = (masked_l1(prediction, height, valid)
+            + config["training"]["gradient_weight"] * physical_gradient_loss(
+                prediction, height, valid, extent, normalization["std_m"]))
+    water_weight = config["training"].get("water_weight", 0.)
+    if water_weight:
+        loss = loss + water_weight * water_region_loss(
+            prediction, batch["height_m"], batch["water_regions"], batch["water_level_m"],
+            normalization, temperature_m=config["training"].get("water_temperature_m", DEFAULT_WATER_TEMPERATURE_M))
+    if config["training"].get("multiscale_weight", 0.):
+        loss = loss + config["training"]["multiscale_weight"] * masked_multiscale_l1(
+            prediction, height, valid, factors=config["training"].get("multiscale_factors", (2, 4)))
+    if config["training"].get("normal_weight", 0.):
+        loss = loss + config["training"]["normal_weight"] * physical_normal_loss(
+            prediction, height, valid, extent, normalization["std_m"])
+    return loss
+
+
+def _paired_view_loss(system, batch, config, normalization, device):
+    """Both arms process identical RGBs and supervise both predictions.
+
+    One forward uses two RGBs per pair, keeping the effective image batch the
+    same as the original joint model. Only normalized-height consistency varies.
+    """
+    images = torch.cat((batch["image"], batch["far_image"])).to(device, non_blocking=True)
+    extent = batch["extent_m"].to(device, dtype=torch.float32)
+    height = batch["height"].to(device, non_blocking=True)
+    valid = batch["valid_mask"].to(device, non_blocking=True).bool()
+    if not valid.all():
+        raise ValueError("Paired-view study requires fully valid target heights")
+    condition = system.encode_condition(images, torch.cat((extent, extent)))
+    near, far = system.regress(condition, tuple(height.shape[-2:])).chunk(2)
+    near_loss = _supervise_unet(near, height, valid, extent, batch, config, normalization)
+    far_loss = _supervise_unet(far, height, valid, extent, batch, config, normalization)
+    return (near_loss + far_loss) * .5 + config["training"]["view_consistency_weight"] * masked_l1(near, far, valid)
+
+
 def _loss(system, schedule, batch, config, normalization, device, phase, training,
           latent_scale, generator=None):
+    if "view_consistency_weight" in config["training"]:
+        return _paired_view_loss(system, batch, config, normalization, device)
     height = batch["height"].to(device, non_blocking=True)
     valid = batch["valid_mask"].to(device, non_blocking=True).bool()
     extent = batch["extent_m"].to(device, dtype=torch.float32)
@@ -168,20 +219,7 @@ def _loss(system, schedule, batch, config, normalization, device, phase, trainin
     style_weight = config["training"].get("style_consistency_weight", 0.)
     if config["family"] == "unet":
         prediction = system.regress(condition, tuple(height.shape[-2:]))
-        loss = (masked_l1(prediction, height, valid)
-                + config["training"]["gradient_weight"] * physical_gradient_loss(
-                    prediction, height, valid, extent, normalization["std_m"]))
-        water_weight = config["training"].get("water_weight", 0.)
-        if water_weight:
-            loss = loss + water_weight * water_region_loss(
-                prediction, batch["height_m"], batch["water_regions"], batch["water_level_m"],
-                normalization, temperature_m=config["training"].get("water_temperature_m", DEFAULT_WATER_TEMPERATURE_M))
-        if config["training"].get("multiscale_weight", 0.):
-            loss = loss + config["training"]["multiscale_weight"] * masked_multiscale_l1(
-                prediction, height, valid, factors=config["training"].get("multiscale_factors", (2, 4)))
-        if config["training"].get("normal_weight", 0.):
-            loss = loss + config["training"]["normal_weight"] * physical_normal_loss(
-                prediction, height, valid, extent, normalization["std_m"])
+        loss = _supervise_unet(prediction, height, valid, extent, batch, config, normalization)
         if paired_condition is not None:
             paired_prediction = system.regress(paired_condition, tuple(height.shape[-2:]))
             loss = loss + style_weight * _style_consistency(prediction, paired_prediction, paired_eligible)
@@ -233,7 +271,8 @@ def _latent_scale(system, dataset, config, device):
     return 1 / std
 
 
-def train_experiment(config, *, resume=False, stop_after_epochs=None, restart_before_first_epoch=False):
+def train_experiment(config, *, resume=False, stop_after_epochs=None, restart_before_first_epoch=False,
+                     initial_checkpoint=None):
     """Train or resume a preset, retaining original planned epoch schedules.
 
     ``stop_after_epochs`` limits work in this call (both phases combined), useful
@@ -277,6 +316,14 @@ def train_experiment(config, *, resume=False, stop_after_epochs=None, restart_be
     val = ImageTerrainDataset(config["data"]["root"], "val", image_size=config["data"]["image_size"],
                               augment=False, seed=config["seed"], return_style_pair=style_pairs,
                               appearance_policy=config["data"].get("appearance_policy", "legacy"), return_water_regions=water_regions)
+    paired_views = "view_consistency_weight" in config["training"]
+    if paired_views:
+        from .paired_views import PairedViewDataset
+        train, val = PairedViewDataset(train), PairedViewDataset(val)
+    if paired_views and state is None and initial_checkpoint is None:
+        raise ValueError("A new paired-view run requires its parent checkpoint")
+    if initial_checkpoint is not None and not paired_views:
+        raise ValueError("initial_checkpoint is defined only for paired-view fine-tuning")
     if not len(train) or not len(val):
         raise ValueError("Both training and validation splits must be nonempty")
     expected = (config["data"]["height_size"],) * 2
@@ -285,7 +332,22 @@ def train_experiment(config, *, resume=False, stop_after_epochs=None, restart_be
     fingerprint = dataset_fingerprint(config["data"]["root"])
     if state is not None and state["data_fingerprint"] != fingerprint:
         raise ValueError("Dataset changed since checkpoint; refusing resume")
-    system = build_system(config, initialize_pretrained=state is None).to(device)
+    system = build_system(config, initialize_pretrained=state is None and initial_checkpoint is None).to(device)
+    if state is None and initial_checkpoint is not None:
+        # Use the exact stage-09 inference weights and fresh optimizer/EMA in
+        # both arms. Keep the full parent optimizer out of device memory.
+        if sha256_file(initial_checkpoint) != config["training"]["parent_checkpoint_sha256"]:
+            raise ValueError("Parent checkpoint changed before initialization")
+        parent = load_checkpoint(initial_checkpoint)
+        if sha256_file(initial_checkpoint) != config["training"]["parent_checkpoint_sha256"]:
+            raise ValueError("Parent checkpoint changed while loading")
+        if (not parent.get("completed") or parent["phase"] != "train" or parent["config"]["family"] != "unet"
+                or parent["normalization"] != train.normalization or parent["data_fingerprint"] != fingerprint
+                or parent["ema"] is None):
+            raise ValueError("Expected a completed joint checkpoint on the same normalized data")
+        system.load_state_dict(parent["model"], strict=True)
+        apply_checkpoint_ema(system, parent["ema"])
+        del parent
     if state is not None:
         system.load_state_dict(state["model"])
         if state.get("completed"):
@@ -427,6 +489,8 @@ def train_experiment(config, *, resume=False, stop_after_epochs=None, restart_be
                    "optimizer_steps": total_steps - steps_at_start,
                    "cuda_peak_allocated_bytes": int(torch.cuda.max_memory_allocated(device)) if device.type == "cuda" else None,
                    "cuda_peak_reserved_bytes": int(torch.cuda.max_memory_reserved(device)) if device.type == "cuda" else None}
+            if paired_views:
+                row.update(train_pairs=count, val_pairs=val_count, train_samples=2*count, val_samples=2*val_count)
             history.append(row)
             scheduler.step()
             phase_done = epoch + 1 == epochs or bad >= options["early_stopping_patience"]

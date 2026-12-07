@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#153c35">
+  <title>Terrain Studio · Карта высот для Unity</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="wrap bar-content">
+      <div class="wordmark"><span class="mark" aria-hidden="true"></span>Terrain Studio</div>
+      <button id="guide-button" class="guide-button" type="button">Как работать <span aria-hidden="true">↗</span></button>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="heading">
+      <div><h1>Мастерская рельефа</h1><p>Загрузите виды острова и соберите карту высот для Unity Terrain.</p></div>
+      <div class="model-status" role="status"><span id="status-dot"></span><span id="model-status">Подключение к модели…</span></div>
+    </div>
+    <div class="workspace">
+      <section class="card inputs" aria-labelledby="input-title">
+        <div class="section-heading"><h2 id="input-title">Ракурсы острова</h2><span class="counter" id="count">0 / 4</span></div>
+        <p class="hint">На всех кадрах держите один центр острова. Для каждого укажите, куда смотрит камера.</p>
+        <input id="files" type="file" multiple accept="image/jpeg,image/png,image/webp" hidden>
+        <button type="button" id="drop-area" class="drop-area">
+          <span class="add-icon" aria-hidden="true">＋</span>
+          <strong>Добавить изображения</strong><small>Перетащите сюда или выберите файлы</small>
+        </button>
+        <div class="file-note"><small>PNG, JPEG, WebP · до 8 МиБ</small><button class="text-button" id="load-example" type="button">Взять пример</button></div>
+        <ul id="view-list" class="view-list" aria-label="Загруженные ракурсы"></ul>
+        <div class="parameters">
+          <h2>Параметры участка</h2>
+          <label for="extent">Сторона островного участка, м</label>
+          <input type="number" id="extent" min="0.1" max="1000000" step="any" value="1024" required>
+          <label for="resolution">Сетка экспорта Unity</label>
+          <select id="resolution">
+            <option value="33">33 × 33</option><option value="65">65 × 65</option>
+            <option value="129" selected>129 × 129</option><option value="257">257 × 257</option>
+            <option value="513">513 × 513</option><option value="1025">1025 × 1025</option>
+          </select>
+          <small id="native-detail">Размер сетки модели появится после подключения.</small>
+        </div>
+        <button class="primary" type="button" id="predict" disabled>Построить рельеф <span aria-hidden="true">→</span></button>
+        <p id="feedback" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="card output" aria-labelledby="result-title">
+        <div class="output-head">
+          <div><h2 id="result-title">Карта рельефа</h2><p id="map-caption">Пример прогноза · joint, этап 09</p></div>
+          <span class="grid-tag" id="grid-tag">128 × 128</span>
+        </div>
+        <div class="map-frame">
+          <div class="map-sheet">
+            <img id="map-image" src="/example-relief.png" alt="Пример прогноза рельефа для синтетического острова">
+            <span class="north" aria-label="Север сверху">С<span aria-hidden="true">↑</span></span>
+            <span class="scale" id="scale" aria-label="Масштаб">256 м</span>
+          </div>
+        </div>
+        <div id="map-controls" class="map-controls" hidden>
+          <label for="layer">Показать</label><select id="layer"></select>
+        </div>
+        <p id="legend" class="map-legend">Море показано синим. Светлые вершины обозначают высокие участки.</p>
+        <dl id="result-stats" class="stats" hidden></dl>
+        <div class="export-row"><div><strong>Экспорт в Unity</strong><small id="export-hint">16-битная карта высот и параметры Terrain</small></div>
+          <a id="download" class="download" aria-disabled="true">Скачать ZIP <span aria-hidden="true">↓</span></a></div>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="source-photo" aria-labelledby="photo-name">
+    <div class="section-heading"><h2 id="photo-name">Исходный кадр</h2><button id="close-photo" type="button" aria-label="Закрыть изображение">×</button></div>
+    <img id="photo-large" alt="Загруженный ракурс в исходных пропорциях">
+  </dialog>
+  <dialog id="guide" aria-labelledby="guide-title"><div class="dialog-inner">
+    <div class="section-heading"><h2 id="guide-title">Как работать с островом</h2><button type="button" id="close-guide" aria-label="Закрыть инструкцию">×</button></div>
+    <ol><li><strong>Выберите общий участок.</strong> Один кадр уже даст карту. Для нескольких видов берите один остров и один центр. Ближний и дальний кадры с одного берега могут смотреть в одну сторону.</li>
+    <li><strong>Укажите направление взгляда.</strong> Для первого кадра можно принять направление за север. Если следующий снят с противоположного берега, выберите «Юг». Для диагональных видов привязка к четырём сторонам света приблизительна.</li>
+    <li><strong>Проверьте детали.</strong> Переключайте итог, прогноз каждого кадра и размах высот между ними. Большие расхождения помогают найти места для ручной проверки. Согласие ракурсов допускает общую ошибку модели.</li>
+    <li><strong>Импортируйте RAW.</strong> В Unity откройте Terrain Settings → Import Raw. Выберите heightmap.raw, глубину 16 бит, Windows / Little Endian и отключите Flip Vertically. Разрешение, размеры X/Y/Z и позицию Y возьмите из unity.json.</li></ol>
+  </div></dialog>
+</body>
+</html>

@@ -93,6 +93,7 @@ uv.lock
 /reports/unet_studies/
 /reports/geometry_detail/
 /reports/island_generalization/
+/reports/paired_views/
 /unity/TerrainDataset/Library/
 /unity/TerrainDataset/Temp/
 /unity/TerrainDataset/Logs/

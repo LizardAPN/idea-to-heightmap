@@ -17,7 +17,7 @@ from heightmap_ml.export import export_unity
 from .data import preprocess_image
 from .diffusion import image_ddim_sample
 from .models import build_system
-from .training import choose_device, load_checkpoint, write_json
+from .training import apply_checkpoint_ema, choose_device, load_checkpoint, write_json
 
 
 def _read_checkpoint(checkpoint_path):
@@ -47,15 +47,7 @@ def _session_from_state(checkpoint_path, state, digest, device, local_dino_repo=
     if system.vae is not None:
         system.vae.requires_grad_(False)
     if state["ema"] is not None:
-        parameters = dict(system.named_parameters())
-        expected_ema = {name for name, parameter in parameters.items() if parameter.requires_grad}
-        if not isinstance(state["ema"], dict) or set(state["ema"]) != expected_ema:
-            raise ValueError("Checkpoint EMA is incomplete or contains unexpected parameter names")
-        with torch.no_grad():
-            for name, value in state["ema"].items():
-                if name not in parameters or parameters[name].shape != value.shape:
-                    raise ValueError("Checkpoint contains an incompatible EMA parameter")
-                parameters[name].copy_(value.to(device))
+        apply_checkpoint_ema(system, state["ema"])
     system.eval().requires_grad_(False)
     schedule = DiffusionSchedule(config["diffusion"]["timesteps"], config["diffusion"]["schedule"]).to(device)
     return {"system": system, "schedule": schedule, "device": device, "config": config,

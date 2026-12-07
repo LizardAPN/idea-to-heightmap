@@ -91,6 +91,15 @@
       "requires": ["environment"],
       "inputs": "Общее окружение и при наличии веса и validation этапа 08",
       "outputs": "Пять сопоставимых UNet, парные метрики по островам, внешняя галерея и ZIP"
+    },
+    {
+      "id": "paired_views",
+      "order": 10,
+      "path": "10_paired_views.ipynb",
+      "title": "Устойчивость карты высот к ракурсу и стилю",
+      "requires": ["island_generalization"],
+      "inputs": "Завершённый этап 09, checkpoint joint, исходный корпус и validation",
+      "outputs": "Две дообученные UNet, сравнение с joint09, диагностика пар и ZIP"
     }
   ],
   "additional_tracks": [
